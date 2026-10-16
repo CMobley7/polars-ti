@@ -61,3 +61,9 @@ its accurate direct path.
 The later [FIR prefix correction](CAUSAL_FIR.md) preserves the ML consumer's strict
 bitwise prefix contract. Its separate `causal_fir.py` / `causal_fir.json` reproduce
 the new timings without replacing the historical measurements above.
+
+The additive [MAD prefix correction](CAUSAL_MAD.md) documents the current-window
+centered implementation, exact-causality counterexample, default-cache upgrade
+proof and bounded old/new benchmark CLI. Its new evidence must identify
+`2d014b4` as the immediate defective predecessor; historical reports above remain
+unchanged. Read its current verification state before treating it as released.

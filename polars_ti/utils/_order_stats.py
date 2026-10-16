@@ -3,7 +3,7 @@
 import numpy as np
 from numba import njit
 
-from polars_ti.utils._rolling import FloatArray, binary_scale, compensated_add, rolling_sum
+from polars_ti.utils._rolling import FloatArray, binary_scale, compensated_add
 
 
 @njit(cache=True)
@@ -118,67 +118,39 @@ def variable_mean(values: FloatArray, periods: FloatArray, minimum: int, maximum
 
 @njit(cache=True)
 def rolling_mad(values: FloatArray, window: int) -> FloatArray:
-    """Compute MAD using ordered centered sums; ill-conditioned windows recheck directly."""
+    """Return causal full-window mean absolute deviations in O(n * window).
+
+    A current-window power-of-two scale prevents finite intermediate overflow
+    and underflow. Keeping the mean as an offset from the first scaled value
+    preserves small dispersion around a large level without rounding the center
+    back to that level. All reductions follow chronological current-window order.
+    """
     if window < 1:
         raise ValueError("window must be positive")
-    size = len(values)
-    result = np.full(size, np.nan)
-    means = rolling_sum(values, window) / window
-    for block in range(window - 1, size, window):
-        end = min(size, block + window)
-        start = block - window + 1
-        ordered = np.sort(values[start:end])
-        finite_count = 0
-        for value in ordered:
-            finite_count += np.isfinite(value)
-        if finite_count == 0:
+    result = np.full(len(values), np.nan)
+    for index in range(window - 1, len(values)):
+        start = index - window + 1
+        magnitude = 0.0
+        valid = True
+        for position in range(start, index + 1):
+            if not np.isfinite(values[position]):
+                valid = False
+                break
+            magnitude = max(magnitude, abs(values[position]))
+        if not valid:
             continue
-        anchor = ordered[np.searchsorted(ordered, -np.inf, side="right") + finite_count // 2]
-        capacity = 1
-        while capacity < len(ordered):
-            capacity *= 2
-        sums = np.zeros(2 * capacity)
-        corrections = np.zeros(2 * capacity)
-        counts = np.zeros(2 * capacity)
-        count_corrections = np.zeros(2 * capacity)
-        frequencies = np.zeros(len(ordered), dtype=np.int64)
-        invalid = 0
-        extent = 0.0
-        for i in range(start, end):
-            value = values[i]
-            if np.isfinite(value):
-                rank = np.searchsorted(ordered, value)
-                frequencies[rank] += 1
-                extent = max(extent, abs(value - anchor))
-                _set_sum(sums, corrections, rank, frequencies[rank] * (value - anchor), capacity)
-                _set_sum(counts, count_corrections, rank, float(frequencies[rank]), capacity)
-            else:
-                invalid += 1
-            if i < block:
-                continue
-            if invalid == 0:
-                mean = means[i]
-                split = np.searchsorted(ordered, mean)
-                below = _range_sum(sums, corrections, 0, split, capacity)
-                above = _range_sum(sums, corrections, split, len(ordered), capacity)
-                below_count = _range_sum(counts, count_corrections, 0, split, capacity)
-                # Split at the mean: sum |x-mean| = count_below*mean-sum_below
-                # + sum_above-count_above*mean. Anchored sums remove price offsets.
-                centered_mean = mean - anchor
-                deviation = (below_count * centered_mean - below) + (above - (window - below_count) * centered_mean)
-                # An old extreme can make even centered range sums ill-conditioned.
-                if deviation <= extent * window * 1e-3:
-                    total = correction = 0.0
-                    for j in range(i - window + 1, i + 1):
-                        total, correction = compensated_add(total, correction, abs(values[j] - mean))
-                    deviation = total + correction
-                result[i] = deviation / window
-            outgoing = values[i - window + 1]
-            if np.isfinite(outgoing):
-                rank = np.searchsorted(ordered, outgoing)
-                frequencies[rank] -= 1
-                _set_sum(sums, corrections, rank, frequencies[rank] * (outgoing - anchor), capacity)
-                _set_sum(counts, count_corrections, rank, float(frequencies[rank]), capacity)
-            else:
-                invalid -= 1
+        if magnitude == 0.0:
+            result[index] = 0.0
+            continue
+        scale = binary_scale(magnitude)
+        anchor = values[start] / scale
+        total = correction = 0.0
+        for position in range(start, index + 1):
+            total, correction = compensated_add(total, correction, values[position] / scale - anchor)
+        mean_offset = (total + correction) / window
+        total = correction = 0.0
+        for position in range(start, index + 1):
+            deviation = abs((values[position] / scale - anchor) - mean_offset)
+            total, correction = compensated_add(total, correction, deviation)
+        result[index] = ((total + correction) / window) * scale
     return result

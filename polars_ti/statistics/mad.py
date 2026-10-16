@@ -13,9 +13,11 @@ from polars_ti.utils._order_stats import rolling_mad
 from polars_ti.utils._validate import v_expr
 
 
-@njit(cache=True)
+# Numba's caller cache does not invalidate when an imported kernel source changes.
+# Retain in-process JIT compilation while bypassing stale linked disk artifacts.
+@njit(cache=False)
 def nb_mad(close: np.ndarray, length: int) -> np.ndarray:
-    """Return mean absolute deviation from stable rolling order statistics."""
+    """Return mean absolute deviation from the causal centered-window kernel."""
     return rolling_mad(close, length)
 
 
