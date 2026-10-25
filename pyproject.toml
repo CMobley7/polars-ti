@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["polars_ti"]
+include = ["polars_ti", "polars_ti.*"]
 
 [project]
 name = "polars_ti"
