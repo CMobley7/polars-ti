@@ -8,7 +8,8 @@ on top of upstream and credits their sources.
 
 If you are porting existing pandas-ta code, start with the
 [migration guide](migrating-from-pandas-ta.md); this page is the *what changed
-and why* reference.
+and why* reference. The [November 2026 correction notes](upstream/2026-11-07-confirmed-fixes.md)
+list formula and warmup migrations, including the compatible VFI input modes.
 
 ---
 
@@ -49,7 +50,7 @@ and why* reference.
 | TA-Lib | `talib=` per call | `talib=` per call **and** a study-wide `talib=` flag; native paths fully implemented so TA-Lib is optional |
 | TA-Lib param honoring | `talib=True` silently **ignored** non-default extra params the TA-Lib C function can't take (`scalar`, `c`, `mamode`, `ddof`, `drift`, `presma`, `min_periods`, weights, …) | those params are **honored** — linear ones (`scalar`, `c`) are rescaled, the rest fall through to the native path; defaults are byte-identical (see [§4e](#4e-parameter-honoring-on-the-ta-lib-path)) |
 | Invalid period params | a negative / non-integer `length`/`fast`/`slow`/… could reach a Numba kernel and **crash the process** (heap OOB / SIGSEGV) | no indicator crashes the process on a bad period any more; the ~40 crash-prone kernels are guarded and raise a clear `ValueError` (see [§4e](#4e-parameter-honoring-on-the-ta-lib-path)) |
-| Study errors | exceptions bubble up | `df.ti.study(..., errors="warn"|"raise"|"ignore")`, default `"warn"`; an unknown indicator `kind` in a custom `Study` honors this policy (raises under `"raise"`), and a `study` argument that is neither a category string nor a `Study` raises `TypeError` |
+| Study errors | exceptions bubble up | `df.ti.study(..., errors="warn"|"raise"|"ignore")`, default `"warn"`; malformed entries, unknown indicator kinds, and study-wide keywords accepted by none of the selected indicators honor this policy, and a `study` argument that is neither a category string nor a `Study` raises `TypeError` |
 
 See [Getting started](getting-started.md) for the return-type details and how to
 unnest struct columns.

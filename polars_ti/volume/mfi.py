@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
 
@@ -88,7 +89,7 @@ def mfi(
             l = df["low"].to_numpy().astype(np.float64)
             c = df["close"].to_numpy().astype(np.float64)
             v = df["volume"].to_numpy().astype(np.float64)
-            result = TALIB_MFI(h, l, c, v, timeperiod=_length)
+            result = run_after_prefix((h, l, c, v), lambda arrays: (TALIB_MFI(*arrays, timeperiod=_length),))[0]
             return pl.Series(f"MFI_{_length}", result)
 
         mfi_expr = pl.struct(
@@ -106,7 +107,7 @@ def mfi(
             l = df["low"].to_numpy().astype(np.float64)
             c = df["close"].to_numpy().astype(np.float64)
             v = df["volume"].to_numpy().astype(np.float64)
-            result = _nb_mfi(h, l, c, v, _length)
+            result = run_after_prefix((h, l, c, v), lambda arrays: (_nb_mfi(*arrays, _length),))[0]
             return pl.Series(f"MFI_{_length}", result)
 
         mfi_expr = pl.struct(

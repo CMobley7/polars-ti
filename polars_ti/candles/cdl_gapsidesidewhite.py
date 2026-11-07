@@ -10,9 +10,9 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
     run_pattern,
 )
@@ -55,10 +55,10 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             )
             and ca.color[i - 1] == 1  # 2nd: white
             and ca.color[i] == 1  # 3rd: white
-            and ca.real_body[i] >= ca.real_body[i - 1] - AVG_FACTOR[CandleSetting.Near] * near_total  # same size
-            and ca.real_body[i] <= ca.real_body[i - 1] + AVG_FACTOR[CandleSetting.Near] * near_total
-            and ca.open[i] >= ca.open[i - 1] - AVG_FACTOR[CandleSetting.Equal] * equal_total  # same open
-            and ca.open[i] <= ca.open[i - 1] + AVG_FACTOR[CandleSetting.Equal] * equal_total
+            and ca.real_body[i] >= ca.real_body[i - 1] - candle_average(CandleSetting.Near, near_total)  # same size
+            and ca.real_body[i] <= ca.real_body[i - 1] + candle_average(CandleSetting.Near, near_total)
+            and ca.open[i] >= ca.open[i - 1] - candle_average(CandleSetting.Equal, equal_total)  # same open
+            and ca.open[i] <= ca.open[i - 1] + candle_average(CandleSetting.Equal, equal_total)
         ):
             out[i] = 100 if body_lo[i - 1] > body_hi[i - 2] else -100
 

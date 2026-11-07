@@ -65,8 +65,9 @@ def ppo(
         slow: Slow MA period. Default: 26
         signal: Signal EMA period. Default: 9
         scalar: Multiplication factor. Default: 100
-        mamode: Moving average mode ('sma' or 'ema'). Default: 'sma'
-        talib: If True and TA-Lib is installed, use TA-Lib PPO. Default: True
+        mamode: Common MA dispatcher mode, or a TA-Lib MA mode when enabled.
+            Default: 'sma'
+        talib: Use TA-Lib PPO when it supports the selected MA. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -75,9 +76,10 @@ def ppo(
             - PPOs_{fast}_{slow}_{signal}: Signal line
             - PPOh_{fast}_{slow}_{signal}: Histogram
     """
+    from polars_ti.ma import _oscillator_ma_type, ma
     from polars_ti.maps import Imports
     from polars_ti.overlap.ema import _ema_numba
-    from polars_ti.utils import tal_ma, v_talib
+    from polars_ti.utils import v_talib
 
     close_expr = v_expr(close)
     if close_expr is None:
@@ -91,7 +93,7 @@ def ppo(
     _signal = signal
     _scalar = scalar
     _mamode = (mamode or "sma").lower()
-    _use_talib = Imports["talib"] and v_talib(talib)
+    ma_type = _oscillator_ma_type(_mamode, Imports["talib"] and v_talib(talib))
 
     _props = f"_{fast}_{slow}_{signal}"
     ppo_name = f"PPO{_props}"
@@ -107,7 +109,7 @@ def ppo(
         - talib=True: TA-Lib EMA, which uses an SMA seed over the first
           ``length`` valid values (slice to first_valid first).
         """
-        if not _use_talib:
+        if ma_type is None:
             return _ema_numba(values, length, False, False)
         out = np.full(values.shape, np.nan, dtype=np.float64)
         valid = ~np.isnan(values)
@@ -117,16 +119,12 @@ def ppo(
         out[first:] = _ema_numba(values[first:], length, True, False)
         return out
 
-    def compute_ppo(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
-
-        if _use_talib:
+    def compute_line(series: pl.Series) -> pl.Series:
+        arr = series.to_numpy().astype(np.float64)
+        if ma_type is not None:
             from talib import PPO as TALIB_PPO
 
-            # TA-Lib PPO hardcodes scalar=100; rescale so user ``scalar`` is
-            # honoured (signal/histogram derive from the scaled line). At
-            # scalar=100 this is an exact *1.0 no-op.
-            ppo_line = TALIB_PPO(arr, fastperiod=_fast, slowperiod=_slow, matype=tal_ma(_mamode)) * (_scalar / 100.0)
+            line = TALIB_PPO(arr, fastperiod=_fast, slowperiod=_slow, matype=ma_type) * (_scalar / 100.0)
         else:
             if _mamode == "sma":
                 fast_ma = _sma_numba_ppo(arr, _fast)
@@ -135,8 +133,20 @@ def ppo(
                 fast_ma = _ema_numba(arr, _fast, True, False)
                 slow_ma = _ema_numba(arr, _slow, True, False)
             with np.errstate(divide="ignore", invalid="ignore"):
-                ppo_line = np.where(slow_ma != 0, _scalar * (fast_ma - slow_ma) / slow_ma, np.nan)
+                line = np.where(slow_ma != 0, _scalar * (fast_ma - slow_ma) / slow_ma, np.nan)
+        return pl.Series(line)
 
+    if ma_type is not None or _mamode in ("sma", "ema"):
+        line_expr = close_expr.map_batches(compute_line, return_dtype=pl.Float64)
+    else:
+        fast_average = ma(_mamode, close_expr, length=_fast, talib=False)
+        slow_average = ma(_mamode, close_expr, length=_slow, talib=False)
+        line_expr = (
+            pl.when(slow_average != 0).then(_scalar * (fast_average - slow_average) / slow_average).otherwise(None)
+        )
+
+    def compute_ppo(series: pl.Series) -> pl.Series:
+        ppo_line = series.to_numpy().astype(np.float64)
         signal_line = _signal_ema(ppo_line, _signal)
         histogram = ppo_line - signal_line
 
@@ -148,7 +158,7 @@ def ppo(
             }
         ).to_struct("PPO")
 
-    result_expr = close_expr.map_batches(
+    result_expr = line_expr.map_batches(
         compute_ppo,
         return_dtype=pl.Struct(
             [

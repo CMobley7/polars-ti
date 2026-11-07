@@ -26,33 +26,32 @@ def apo(
         fast: Short period. Default: 12
         slow: Long period. Default: 26
         mamode: Moving average type. Default: 'sma'
-        talib: If True and TA-Lib installed, use TA-Lib. Default: True
+        talib: Use TA-Lib when it supports the selected MA. Other common MA
+            modes use the native dispatcher. Default: True
         offset: Shift result. Default: 0
 
     Returns:
         pl.Expr: APO expression
     """
-    import numpy as np
+    from polars_ti.ma import _oscillator_ma_type, ma
     from polars_ti.maps import Imports
-    from polars_ti.ma import ma
-    from polars_ti.utils import v_talib, tal_ma
+    from polars_ti.utils import v_talib
 
     if slow < fast:
         fast, slow = slow, fast
 
     close_expr = v_expr(close)
-    _use_talib = Imports["talib"] and v_talib(talib)
+    ma_type = _oscillator_ma_type(mamode, Imports["talib"] and v_talib(talib))
 
-    if _use_talib:
+    if ma_type is not None:
         _fast = fast
         _slow = slow
-        _mamode = mamode
 
         def compute_apo(s: pl.Series) -> pl.Series:
             from talib import APO as TALIB_APO
 
-            arr = s.to_numpy().astype(np.float64)
-            result = TALIB_APO(arr, _fast, _slow, tal_ma(_mamode))
+            arr = s.to_numpy().astype("float64")
+            result = TALIB_APO(arr, _fast, _slow, ma_type)
             return pl.Series(f"APO_{_fast}_{_slow}", result)
 
         apo_expr = close_expr.map_batches(compute_apo, return_dtype=pl.Float64)

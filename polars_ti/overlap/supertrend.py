@@ -2,13 +2,14 @@
 # =============================================================================
 # Polars SUPERTREND Implementation (pl_hl2 + pl_atr composition)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
 from polars_ti.overlap.hl2 import hl2
+from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._validate import v_expr
 from polars_ti.volatility.atr import atr
 
 
@@ -37,9 +38,9 @@ def nb_supertrend_bands(close: np.ndarray, lb: np.ndarray, ub: np.ndarray, lengt
             dir_[i] = dir_[i - 1]
 
         # Band preservation logic (TradingView style)
-        if dir_[i] > 0 and lb[i] < lb[i - 1]:
+        if lb[i] < lb[i - 1] and close[i - 1] >= lb[i - 1]:
             lb[i] = lb[i - 1]
-        if dir_[i] < 0 and ub[i] > ub[i - 1]:
+        if ub[i] > ub[i - 1] and close[i - 1] <= ub[i - 1]:
             ub[i] = ub[i - 1]
 
         if dir_[i] > 0:
@@ -49,7 +50,8 @@ def nb_supertrend_bands(close: np.ndarray, lb: np.ndarray, ub: np.ndarray, lengt
             trend[i] = ub[i]
             short[i] = ub[i]
 
-    trend[0] = np.nan
+    if m:
+        trend[0] = np.nan
     return trend, dir_, long, short
 
 
@@ -96,8 +98,14 @@ def supertrend(
     low_expr = v_expr(low)
     close_expr = v_expr(close)
 
+    # A prior close before the first complete candle must not seed its true range.
+    started = (high_expr.is_finite() & low_expr.is_finite() & close_expr.is_finite()).fill_null(False).cum_max()
+    high_expr = pl.when(started).then(high_expr).otherwise(None)
+    low_expr = pl.when(started).then(low_expr).otherwise(None)
+    close_expr = pl.when(started).then(close_expr).otherwise(None)
+
     # Use pl_hl2 and pl_atr composition!
-    hl2_expr = hl2(high_expr, low_expr)
+    hl2_expr = hl2(high_expr, low_expr, talib=talib)
     atr_expr = atr(high_expr, low_expr, close_expr, length=_atr_length, mamode=_atr_mamode, talib=talib)
 
     def compute_supertrend(struct: pl.Series) -> pl.Series:
@@ -113,7 +121,7 @@ def supertrend(
         # Numba for recursive band logic only
         trend, dir_, long, short = nb_supertrend_bands(close_arr, lb, ub, _length)
         dir_f = dir_.astype(np.float64)
-        dir_f[:_length] = np.nan
+        dir_f[: first_finite_index((close_arr, hl2_arr, atr_arr))] = np.nan
 
         if _offset != 0:
             for arr in [trend, dir_f, long, short]:
@@ -123,18 +131,14 @@ def supertrend(
                 else:
                     arr[_offset:] = np.nan
 
-        n = len(close_arr)
-        return pl.Series(
-            [
-                {
-                    f"SUPERT{_props}": trend[i],
-                    f"SUPERTd{_props}": dir_f[i],
-                    f"SUPERTl{_props}": long[i],
-                    f"SUPERTs{_props}": short[i],
-                }
-                for i in range(n)
-            ]
-        )
+        return pl.DataFrame(
+            {
+                f"SUPERT{_props}": trend,
+                f"SUPERTd{_props}": dir_f,
+                f"SUPERTl{_props}": long,
+                f"SUPERTs{_props}": short,
+            }
+        ).to_struct(f"SUPERT{_props}")
 
     fields = [
         pl.Field(f"SUPERT{_props}", pl.Float64),

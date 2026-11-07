@@ -3,78 +3,63 @@
 # Polars PSAR Implementation (Numba kernel)
 # =============================================================================
 import numpy as np
-from numba import njit
 import polars as pl
+from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._prefix import FloatArray, run_after_prefix
 from polars_ti.utils._validate import v_expr
 
 
-@njit(cache=True)
-def _nb_psar(high, low, sar0, has_close, af0, max_af):
-    """Numba kernel for Parabolic SAR."""
-    n = len(high)
-    sar = np.zeros(n)
-    long_arr = np.full(n, np.nan)
-    short_arr = np.full(n, np.nan)
-    af_arr = np.zeros(n)
-    reversal = np.zeros(n, dtype=np.int64)
-
-    # Guard degenerate inputs before touching index 1 (avoids Numba OOB/UB).
-    if n < 2:
-        if n == 1:
-            af_arr[0] = af0
-            sar[0] = sar0 if has_close else high[0]
-        return long_arr, short_arr, af_arr, reversal
-
-    af = af0
-    af_arr[0] = af0
-    af_arr[1] = af0
-
-    # Determine initial direction
+@njit(cache=True, fastmath={"contract"})
+def _nb_psar(
+    high: FloatArray,
+    low: FloatArray,
+    sar0: float,
+    has_close: bool,
+    af0: float,
+    step: float,
+    max_af: float,
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """Compute SAR stops and metadata using the same reversal recurrence."""
+    size = len(high)
+    long_arr = np.full(size, np.nan)
+    short_arr = np.full(size, np.nan)
+    acceleration = np.full(size, min(af0, max_af))
+    reversal = np.zeros(size, dtype=np.float64)
+    if size < 2:
+        return long_arr, short_arr, acceleration, reversal
     falling = (low[0] - low[1]) > (high[1] - high[0]) and (low[0] - low[1]) > 0
-    ep = low[0] if falling else high[0]
-    if has_close:
-        sar[0] = sar0
-    else:
-        sar[0] = high[0] if falling else low[0]
-
-    for i in range(1, n):
-        sar[i] = sar[i - 1] + af * (ep - sar[i - 1])
-
-        if falling:
-            if low[i] < ep:
-                ep = low[i]
-                af = min(af + af0, max_af)
-            # Guard: clamp to the prior TWO bars' highs (classic 9258bf6). The
-            # reversal test must use the GUARDED SAR, not the raw projection, to
-            # match TA-Lib (avoids off-by-one misclassification at reversals).
-            # max(0, i-2) keeps i==1 from indexing -1 (the last element).
-            sar[i] = max(high[i - 1], high[max(0, i - 2)], sar[i])
-            reverse = high[i] > sar[i]
-        else:
-            if high[i] > ep:
-                ep = high[i]
-                af = min(af + af0, max_af)
-            # Symmetric short-stop guard over the prior two bars' lows.
-            sar[i] = min(low[i - 1], low[max(0, i - 2)], sar[i])
-            reverse = low[i] < sar[i]
-
+    extreme = low[1] if falling else high[1]
+    stop = sar0 if has_close else high[0] if falling else low[0]
+    factor = min(af0, max_af)
+    for index in range(1, size):
+        # The first published stop is the seed; project only after publication.
+        previous = max(1, index - 1)
+        reverse = high[index] >= stop if falling else low[index] <= stop
         if reverse:
-            sar[i] = ep
-            af = af0
+            stop = min(extreme, low[previous], low[index]) if falling else max(extreme, high[previous], high[index])
             falling = not falling
-            ep = low[i] if falling else high[i]
-
+            factor = min(af0, max_af)
+            extreme = low[index] if falling else high[index]
+        elif falling and low[index] < extreme:
+            extreme = low[index]
+            factor = min(factor + step, max_af)
+        elif not falling and high[index] > extreme:
+            extreme = high[index]
+            factor = min(factor + step, max_af)
         if falling:
-            short_arr[i] = sar[i]
+            short_arr[index] = stop
         else:
-            long_arr[i] = sar[i]
-
-        af_arr[i] = af
-        reversal[i] = 1 if reverse else 0
-
-    return long_arr, short_arr, af_arr, reversal
+            long_arr[index] = stop
+        acceleration[index] = factor
+        reversal[index] = 1.0 if reverse else 0.0
+        stop += factor * (extreme - stop)
+        if falling:
+            stop = max(stop, high[previous], high[index])
+        else:
+            stop = min(stop, low[previous], low[index])
+    return long_arr, short_arr, acceleration, reversal
 
 
 def psar(
@@ -95,9 +80,12 @@ def psar(
     Args:
         high: Column name or pl.Expr for 'high' prices
         low: Column name or pl.Expr for 'low' prices
-        af0: Initial acceleration factor. Default: 0.02
+        close: Optional close prices used to seed the stop and split long/short.
+        af0: Initial acceleration factor. Defaults to the selected step.
         af: Acceleration factor step. Default: 0.02
         max_af: Maximum acceleration factor. Default: 0.2
+        talib: Use TA-Lib SAR for stops when it can represent the seed and step.
+            Default: False
         offset: Shift result. Default: 0
 
     Returns:
@@ -118,39 +106,42 @@ def psar(
     # honored instead of being masked by a truthy af0 default.
     _paf = af if af and af > 0 else 0.02
     _af0 = af0 if af0 and af0 > 0 else _paf
-    _use_talib = Imports["talib"] and v_talib(talib)
+    _use_talib = Imports["talib"] and v_talib(talib) and not _has_close and _af0 == _paf
 
     def _compute(s: pl.Series) -> pl.Series:
         data = s.struct.unnest()
         h = data["_h"].to_numpy().astype(np.float64)
         l_ = data["_l"].to_numpy().astype(np.float64)
         c_arr = data["_c"].to_numpy().astype(np.float64)
-        sar0 = float(c_arr[0]) if _has_close and len(c_arr) > 0 else 0.0
-        long_a, short_a, af_a, rev_a = _nb_psar(h, l_, sar0, _has_close, _af0, max_af)
 
-        # The combined SAR line: on the talib path use talib.SAR (a single C call);
-        # otherwise the native kernel's SAR (which already equals talib.SAR). Either
-        # way, af_a/rev_a come from the native pass — talib.SAR provides no
-        # acceleration/reversal, and emitting them as null would leave PSARaf an
-        # all-null column, so we keep the (consistent) native values.
-        native_combined = np.where(~np.isnan(long_a), long_a, short_a)
-        if _use_talib:
-            from talib import SAR as _SAR
+        def compute(arrays: tuple[FloatArray, ...]) -> tuple[FloatArray, ...]:
+            h_valid, l_valid, c_valid = arrays
+            sar0 = float(c_valid[0]) if _has_close else 0.0
+            long, short, acceleration, reversal = _nb_psar(h_valid, l_valid, sar0, _has_close, _af0, _paf, max_af)
+            if _use_talib and len(h_valid) > 1 and np.isfinite(h_valid).all() and np.isfinite(l_valid).all():
+                from talib import SAR
 
-            combined = _SAR(h, l_, acceleration=_af0, maximum=max_af)
-        else:
-            combined = native_combined
+                combined = SAR(h_valid, l_valid, acceleration=_af0, maximum=max_af)
+                # At a one-ULP touch, fused/unfused builds can select different
+                # reversals. Only publish C stops if they describe this state.
+                native = np.where(np.isnan(long), short, long)
+                valid = np.isfinite(combined)
+                coherent = np.where(np.isnan(long), combined >= h_valid, combined <= l_valid)
+                unambiguous = (combined < h_valid) | (combined > l_valid)
+                if np.array_equal(combined, native, equal_nan=True) or (
+                    np.allclose(combined, native, rtol=1e-14, atol=0.0, equal_nan=True)
+                    and np.all((coherent & unambiguous)[valid])
+                ):
+                    long = np.where(np.isnan(long), np.nan, combined)
+                    short = np.where(np.isnan(short), np.nan, combined)
+            return long, short, acceleration, reversal
 
-        # Reclassify long/short from the combined SAR using close (classic
-        # 9258bf6): SAR < close -> long, SAR >= close -> short. This matches
-        # TA-Lib's convention and avoids off-by-one splits at reversal bars that
-        # the `falling` flag alone produces. The combined SAR (the per-bar value)
-        # is unchanged; only which of PSARl/PSARs holds it changes.
+        long_a, short_a, af_a, rev_a = run_after_prefix((h, l_, c_arr), compute, outputs=4)
+        rev_a = np.nan_to_num(rev_a, nan=0.0).astype(np.int64)
         if _has_close:
+            # The close-seeded API classifies a stop by its side of the close.
+            combined = np.where(np.isnan(long_a), short_a, long_a)
             is_long = combined < c_arr
-        else:
-            is_long = ~np.isnan(long_a)
-        if _has_close or _use_talib:
             long_a = np.where(is_long, combined, np.nan)
             short_a = np.where(~is_long, combined, np.nan)
 
@@ -167,19 +158,14 @@ def psar(
             else:
                 rev_a[offset:] = 0
 
-        _props = f"_{_af0}_{max_af}"
-        n = len(h)
-        return pl.Series(
-            values=[
-                {
-                    f"PSARl{_props}": long_a[i],
-                    f"PSARs{_props}": short_a[i],
-                    f"PSARaf{_props}": af_a[i],
-                    f"PSARr{_props}": int(rev_a[i]),
-                }
-                for i in range(n)
-            ]
-        )
+        return pl.DataFrame(
+            {
+                f"PSARl{_props}": long_a,
+                f"PSARs{_props}": short_a,
+                f"PSARaf{_props}": af_a,
+                f"PSARr{_props}": rev_a,
+            }
+        ).to_struct(f"PSAR{_props}")
 
     _props = f"_{_af0}_{max_af}"
     fields = [

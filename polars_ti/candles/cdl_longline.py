@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -31,13 +32,13 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
 
     body_long_trail = start_idx - body_long_period
     shadow_short_trail = start_idx - shadow_short_period
-    body_long_total = float(arr_bl[body_long_trail:start_idx].sum())
-    shadow_short_total = float(arr_ss[shadow_short_trail:start_idx].sum())
+    body_long_total = candle_total(arr_bl[body_long_trail:start_idx])
+    shadow_short_total = candle_total(arr_ss[shadow_short_trail:start_idx])
     for i in range(start_idx, len(out)):
         if (
-            ca.real_body[i] > AVG_FACTOR[CandleSetting.BodyLong] * body_long_total
-            and ca.upper_shadow[i] < AVG_FACTOR[CandleSetting.ShadowShort] * shadow_short_total
-            and ca.lower_shadow[i] < AVG_FACTOR[CandleSetting.ShadowShort] * shadow_short_total
+            ca.real_body[i] > candle_average(CandleSetting.BodyLong, body_long_total)
+            and ca.upper_shadow[i] < candle_average(CandleSetting.ShadowShort, shadow_short_total)
+            and ca.lower_shadow[i] < candle_average(CandleSetting.ShadowShort, shadow_short_total)
         ):
             out[i] = ca.color[i] * 100
 

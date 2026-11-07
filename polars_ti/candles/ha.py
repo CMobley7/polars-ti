@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import empty_like, maximum, minimum
 from numba import njit
+from numpy import empty_like, maximum, minimum
 
 
 @njit(cache=True)
@@ -22,10 +22,11 @@ def np_ha(np_open, np_high, np_low, np_close):
 # =============================================================================
 # Polars HA (Heikin-Ashi) Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._validate import v_expr
 
 
@@ -75,7 +76,9 @@ def ha(
         np_low = df["_low"].to_numpy().astype(np.float64)
         np_close = df["_close"].to_numpy().astype(np.float64)
 
-        ha_open, ha_high, ha_low, ha_close = np_ha(np_open, np_high, np_low, np_close)
+        ha_open, ha_high, ha_low, ha_close = run_after_prefix(
+            (np_open, np_high, np_low, np_close), lambda arrays: np_ha(*arrays), outputs=4
+        )
 
         if _offset != 0:
             ha_open = np.roll(ha_open, _offset)
@@ -93,17 +96,8 @@ def ha(
                 ha_low[_offset:] = np.nan
                 ha_close[_offset:] = np.nan
 
-        n = len(np_close)
-        return pl.Series(
-            [
-                {
-                    "HA_open": ha_open[i],
-                    "HA_high": ha_high[i],
-                    "HA_low": ha_low[i],
-                    "HA_close": ha_close[i],
-                }
-                for i in range(n)
-            ]
+        return pl.DataFrame({"HA_open": ha_open, "HA_high": ha_high, "HA_low": ha_low, "HA_close": ha_close}).to_struct(
+            "HA"
         )
 
     fields = [

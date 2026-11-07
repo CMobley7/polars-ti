@@ -37,7 +37,7 @@ def pvt(
 
     # PVT = cumsum(ROC * volume)
     # Use pl_roc for code reuse
-    roc_expr = roc(close_expr, length=drift, scalar=100.0, talib=False, offset=0)
+    roc_expr = roc(close_expr, length=drift, scalar=1.0, talib=False, offset=0)
 
     pv = roc_expr * volume_expr
     pvt_expr = pv.cum_sum()

@@ -21,10 +21,10 @@ import warnings
 
 import polars as pl
 import pytest
+from _parity import assert_column, compare_frames
+from parity_exceptions import PARITY_EXCEPTIONS, mode_for
 
 import polars_ti as ti  # noqa: F401 — registers 'ti'
-from _parity import assert_column, compare_frames
-from parity_exceptions import mode_for
 from polars_ti.maps import Imports
 
 # This gate grades the TA-Lib-mode study against the TA-Lib (old_talib) golden,
@@ -75,7 +75,7 @@ def _graded_cols(report):
     for k in report:
         if k.startswith("__"):
             continue
-        if mode_for(k) in ("match_talib", "intentional"):
+        if mode_for(k) in ("match_talib", "intentional", "definition"):
             continue
         if k in TALIB_DIVERGENCE:
             continue
@@ -97,7 +97,9 @@ def test_full_talib_parity_has_broad_coverage(report):
     # So the floor is 338.
     # -5 more: CKSP/ATRTS/ALPHAT reclassified to intentional (talib now honors the
     # internal ATR mamode -> talib mode == native mode; OLD talib golden was Wilder).
-    assert len(_graded_cols(report)) >= 333
+    corrected = {column for column, entry in PARITY_EXCEPTIONS.items() if entry["mode"] == "definition"}
+    assert corrected <= set(report)
+    assert len(_graded_cols(report)) + len(corrected) >= 333
 
 
 def test_full_talib_parity(report):

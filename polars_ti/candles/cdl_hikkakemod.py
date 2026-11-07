@@ -10,9 +10,9 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
     run_pattern,
 )
@@ -20,15 +20,15 @@ from polars_ti.candles._cdl_math import (
 
 def _hikkakemod_is_setup(H, L, C, near_total, i):
     """Check if bars at index i form a modified Hikkake setup with near condition."""
-    avg = AVG_FACTOR[CandleSetting.Near]
+    avg = candle_average(CandleSetting.Near, near_total)
     return (
         H[i - 2] < H[i - 3]
         and L[i - 2] > L[i - 3]
         and H[i - 1] < H[i - 2]
         and L[i - 1] > L[i - 2]
         and (
-            (H[i] < H[i - 1] and L[i] < L[i - 1] and C[i - 2] <= L[i - 2] + avg * near_total)
-            or (H[i] > H[i - 1] and L[i] > L[i - 1] and C[i - 2] >= H[i - 2] - avg * near_total)
+            (H[i] < H[i - 1] and L[i] < L[i - 1] and C[i - 2] <= L[i - 2] + avg)
+            or (H[i] > H[i - 1] and L[i] > L[i - 1] and C[i - 2] >= H[i - 2] - avg)
         )
     )
 

@@ -9,7 +9,6 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr
 from polars_ti.utils import v_pos_int
-from polars_ti.utils._math import non_zero_range
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
 
@@ -99,8 +98,7 @@ def massi(
     _slow = max(fast, slow)
     _offset = offset
 
-    # High-Low range (non-zero protection like Pandas non_zero_range)
-    hl_range = non_zero_range(high_expr, low_expr)
+    hl_range = high_expr - low_expr
 
     # First EMA using pl_ema composition
     ema1 = ema(hl_range, length=_fast, talib=False, presma=True)

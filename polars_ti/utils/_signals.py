@@ -15,6 +15,13 @@ def _as_series(value, name: str | None = None, length: int | None = None) -> pl.
     return pl.Series(name or getattr(value, "name", "series"), value)
 
 
+def _finite_or_null(series: pl.Series) -> pl.Series:
+    """Normalize nonfinite floats without converting exact integer inputs."""
+    if series.dtype.is_float():
+        return series.set(~series.is_finite().fill_null(True), None)
+    return series
+
+
 def _set_name(series: pl.Series, name: str) -> pl.Series:
     return series.rename(name)
 
@@ -28,8 +35,8 @@ def _above_below(
     **kwargs,
 ):
     # Verify
-    series_a = _as_series(v_series(series_a))
-    series_b = _as_series(v_series(series_b))
+    series_a = _finite_or_null(_as_series(v_series(series_a)))
+    series_b = _finite_or_null(_as_series(v_series(series_b)))
     offset = v_offset(offset)
 
     # Calculate
@@ -98,8 +105,8 @@ def cross(
     **kwargs: DictLike,
 ):
     # Validate
-    series_a = _as_series(v_series(series_a))
-    series_b = _as_series(v_series(series_b))
+    series_a = _finite_or_null(_as_series(v_series(series_a)))
+    series_b = _finite_or_null(_as_series(v_series(series_b)))
     offset = v_offset(offset)
 
     # Calculate
@@ -112,7 +119,8 @@ def cross(
 
     cross = current & previous
     # ensure there is no cross on the first entry
-    cross = pl.Series(cross.name, [False] + cross.slice(1).to_list())
+    if len(cross):
+        cross = pl.Series(cross.name, [False] + cross.slice(1).to_list())
 
     if asint:
         cross = cross.cast(pl.Int64)

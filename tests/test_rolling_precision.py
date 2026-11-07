@@ -186,12 +186,13 @@ def test_variable_mean_recovers_from_tree_intermediate_overflow():
 
 
 def test_msw_preserves_small_trend_after_moderate_outlier():
+    from _upstream_oracles import msw_reference
+
     from polars_ti.cycles.msw import nb_msw
-    from scripts.rolling_kernel_audit.reference import original
 
     values = 1.0 + np.arange(30) * 1e-12
     values[6] = 1e5
-    np.testing.assert_allclose(nb_msw(values, 5), original("cycles.msw").nb_msw(values, 5), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(nb_msw(values, 5), msw_reference(values, 5), rtol=1e-12, atol=1e-12)
 
 
 def test_overflow_fallback_scaling_preserves_exact_cancellation():
@@ -215,3 +216,19 @@ def test_weighted_indicators_avoid_unrepresentable_intermediates():
         actual = frame.select(wma("x", 2, asc=ascending, talib=False)).item(-1, 0)
         np.testing.assert_allclose(actual, expected, rtol=2e-15)
     assert nb_cg(frame["x"].to_numpy(), 3)[-1] == -2.0
+
+
+def test_msw_rebuilds_at_expiry_when_outlier_dwarfs_surviving_spread():
+    from polars_ti.cycles.msw import nb_msw
+
+    values = 1 + 1e-4 * np.random.default_rng(42).normal(size=120)
+    values[51] = 1e5
+    period = 19
+    samples = np.arange(period)
+    basis = np.exp(2j * np.pi * samples / period)
+    expected = []
+    for index in range(70, len(values)):
+        phase = np.angle((values[index - samples] - values[index]) @ basis) + np.pi / 2
+        expected.append((np.sin(phase), np.sin(phase + np.pi / 4)))
+    actual = np.column_stack(nb_msw(values, period))[70:]
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)

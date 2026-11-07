@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -48,15 +49,15 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     near_trail = start_idx - near_period
 
     # Seed BodyLong totals for i-2 and i-1 (indices 2, 1)
-    body_long_total_2 = float(arr_bl[body_long_trail - 2 : start_idx - 2].sum())
-    body_long_total_1 = float(arr_bl[body_long_trail - 1 : start_idx - 1].sum())
+    body_long_total_2 = candle_total(arr_bl[body_long_trail - 2 : start_idx - 2])
+    body_long_total_1 = candle_total(arr_bl[body_long_trail - 1 : start_idx - 1])
     # Seed BodyShort total for i (index 0 / current bar)
-    body_short_total = float(arr_bs[body_short_trail:start_idx].sum())
+    body_short_total = candle_total(arr_bs[body_short_trail:start_idx])
     # Seed ShadowVeryShort total for i-1
-    svs_total = float(arr_svs[svs_trail - 1 : start_idx - 1].sum())
+    svs_total = candle_total(arr_svs[svs_trail - 1 : start_idx - 1])
     # Seed Near totals for i-2 and i-1 (indices 2, 1)
-    near_total_2 = float(arr_nr[near_trail - 2 : start_idx - 2].sum())
-    near_total_1 = float(arr_nr[near_trail - 1 : start_idx - 1].sum())
+    near_total_2 = candle_total(arr_nr[near_trail - 2 : start_idx - 2])
+    near_total_1 = candle_total(arr_nr[near_trail - 1 : start_idx - 1])
     O = ca.open
     C = ca.close
 
@@ -72,19 +73,19 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             and C[i] > C[i - 1]
             and C[i - 1] > C[i - 2]
             # 1st: long real body
-            and ca.real_body[i - 2] > AVG_FACTOR[CandleSetting.BodyLong] * body_long_total_2
+            and ca.real_body[i - 2] > candle_average(CandleSetting.BodyLong, body_long_total_2)
             # 2nd: long real body
-            and ca.real_body[i - 1] > AVG_FACTOR[CandleSetting.BodyLong] * body_long_total_1
+            and ca.real_body[i - 1] > candle_average(CandleSetting.BodyLong, body_long_total_1)
             # 2nd: very short upper shadow
-            and ca.upper_shadow[i - 1] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total
+            and ca.upper_shadow[i - 1] < candle_average(CandleSetting.ShadowVeryShort, svs_total)
             # 2nd opens within/near 1st real body: opens above 1st open
             and O[i - 1] > O[i - 2]
             # 2nd opens at or below 1st close + Near average
-            and O[i - 1] <= C[i - 2] + AVG_FACTOR[CandleSetting.Near] * near_total_2
+            and O[i - 1] <= C[i - 2] + candle_average(CandleSetting.Near, near_total_2)
             # 3rd: small real body
-            and ca.real_body[i] < AVG_FACTOR[CandleSetting.BodyShort] * body_short_total
+            and ca.real_body[i] < candle_average(CandleSetting.BodyShort, body_short_total)
             # 3rd rides on the shoulder of 2nd real body
-            and O[i] >= C[i - 1] - ca.real_body[i] - AVG_FACTOR[CandleSetting.Near] * near_total_1
+            and O[i] >= C[i - 1] - ca.real_body[i] - candle_average(CandleSetting.Near, near_total_1)
         ):
             out[i] = -100
 

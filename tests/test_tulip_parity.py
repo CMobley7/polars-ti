@@ -108,11 +108,13 @@ def test_typprice_talib_path(data):
 # ---------------------------------------------------------------------------
 
 
-def test_msw_vs_classic(data, golden):
-    df, _ = data
-    msw_out = df.select(df.ti.msw()).to_series().struct.unnest()
-    _assert_close("msw sine vs classic", msw_out["sine"].to_numpy(), golden["msw_sine"].to_numpy())
-    _assert_close("msw lead vs classic", msw_out["lead"].to_numpy(), golden["msw_lead"].to_numpy())
+def test_msw_vs_direct_dft(data):
+    from _upstream_oracles import msw_reference
+
+    df, arrays = data
+    expected = msw_reference(arrays["close"], 5)
+    actual = df.select(df.ti.msw()).to_series().struct.unnest().to_numpy()
+    np.testing.assert_allclose(actual, np.column_stack(expected), atol=ABS_TOL, rtol=0)
 
 
 # ---------------------------------------------------------------------------
@@ -190,9 +192,22 @@ def test_emv_vs_classic(data, golden):
 # ---------------------------------------------------------------------------
 
 
-def test_fosc_vs_classic(data, golden):
-    df, _ = data
-    _assert_close("fosc vs classic", df.ti.fosc().to_series().to_numpy(), golden["fosc"].to_numpy(), tol=1e-9)
+@pytest.mark.parametrize("backend", [False, True])
+def test_fosc_vs_previous_window_forecast(data, backend):
+    df, arrays = data
+    close = arrays["close"]
+    length = 14
+    expected = np.full(len(close), np.nan)
+    x = np.arange(float(length))
+    for index in range(length, len(close)):
+        slope, intercept = np.polyfit(x, close[index - length : index], 1)
+        expected[index] = 100 * (close[index] - (intercept + length * slope)) / close[index]
+    actual = df.ti.fosc(talib=backend).to_series().to_numpy()
+    np.testing.assert_allclose(actual, expected, atol=1e-9, rtol=0)
+    if Imports["talib"]:
+        import talib
+
+        np.testing.assert_allclose(actual, talib.FOSC(close, timeperiod=length), atol=1e-9, rtol=0)
 
 
 # ---------------------------------------------------------------------------

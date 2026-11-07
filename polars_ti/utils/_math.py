@@ -5,6 +5,7 @@ from math import comb
 from math import floor as mfloor
 from sys import float_info as sflt
 
+import numpy as np
 from numba import njit
 from numpy import (
     all,
@@ -22,6 +23,7 @@ from numpy import (
     triu,
     zeros,
 )
+from numpy.typing import NDArray
 
 from polars_ti._typing import Array, DictLike, Float, Int, IntFloat, List, Optional
 
@@ -62,17 +64,32 @@ def erf(x: IntFloat) -> Float:
 
 
 @njit(cache=True)
-def fibonacci(n, weighted):
+def fibonacci(n: int, weighted: bool) -> NDArray[np.float64]:
+    """Return a Fibonacci sequence or normalized weights.
+
+    Args:
+        n: Number of terms, with a historical minimum of two.
+        weighted: Normalize the sequence to sum to one without overflow.
+
+    Returns:
+        The sequence or weights, ordered from oldest to newest.
+    """
     n = n if n > 1 else 2
     sqrt5 = sqrt(5.0)
     phi, psi = 0.5 * (1.0 + sqrt5), 0.5 * (1.0 - sqrt5)
+
+    if weighted:
+        # Scale Binet's formula by phi**n before evaluating any powers.
+        result = zeros(n)
+        for index in range(n):
+            power = index + 1
+            result[index] = phi ** (power - n) * (1.0 - (psi / phi) ** power)
+        return result / result.sum()
 
     result = zeros(n)
     for i in range(0, n):
         result[i] = float(phi ** (i + 1) - psi ** (i + 1)) / sqrt5
 
-    if weighted:
-        return result / result.sum()
     return result
 
 

@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -31,7 +32,7 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     svs_trail = start_idx - svs_period
 
     # Seed ShadowVeryShort total: applied to bar i-1
-    svs_total = float(arr_svs[svs_trail - 1 : start_idx - 1].sum())
+    svs_total = candle_total(arr_svs[svs_trail - 1 : start_idx - 1])
     O = ca.open
     H = ca.high
     C = ca.close
@@ -50,7 +51,7 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             and C[i - 3] > C[i - 2]
             # 4th: black with an upper shadow
             and ca.color[i - 1] == -1
-            and ca.upper_shadow[i - 1] > AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total
+            and ca.upper_shadow[i - 1] > candle_average(CandleSetting.ShadowVeryShort, svs_total)
             # 5th: white
             and ca.color[i] == 1
             # That opens above prior candle's body (open, since bearish)

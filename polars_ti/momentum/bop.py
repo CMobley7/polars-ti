@@ -5,7 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._math import non_zero_range
+from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._validate import v_expr
 
 
@@ -21,7 +21,8 @@ def bop(
     """Polars: Balance of Power (BOP)
 
     Measures market strength of buyers vs sellers.
-    BOP = scalar * (close - open) / (high - low)
+    BOP = scalar * (close - open) / (high - low). A flat bar with
+    finite OHLC has a balance of zero.
 
     Args:
         open_: Column name or pl.Expr for 'open' prices
@@ -36,6 +37,7 @@ def bop(
         pl.Expr: BOP expression
     """
     import numpy as np
+
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
 
@@ -55,7 +57,8 @@ def bop(
             h = df["high"].to_numpy().astype(np.float64)
             l = df["low"].to_numpy().astype(np.float64)
             c = df["close"].to_numpy().astype(np.float64)
-            result = TALIB_BOP(o, h, l, c)
+            result = run_after_prefix((o, h, l, c), lambda arrays: (TALIB_BOP(*arrays),))[0]
+            result[~(np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(c))] = np.nan
             # TA-Lib BOP is fixed at scalar=1.0; honor a non-default scalar with a
             # linear rescale (BOP = scalar * (close - open) / (high - low)).
             if scalar != 1.0:
@@ -71,10 +74,14 @@ def bop(
             ]
         ).map_batches(lambda s: compute_bop(s.struct.unnest()), return_dtype=pl.Float64)
     else:
-        # Use shared utility for zero-protected ranges (matches pandas-ta)
-        high_low_safe = non_zero_range(high_expr, low_expr)
-        close_open_safe = non_zero_range(close_expr, open_expr)
-        bop_expr = scalar * close_open_safe / high_low_safe
+        price_range = high_expr - low_expr
+        body = close_expr - open_expr
+        valid = high_expr.is_finite() & low_expr.is_finite() & close_expr.is_finite() & open_expr.is_finite()
+        bop_expr = (
+            pl.when(valid)
+            .then(pl.when(price_range == 0).then(0.0).otherwise(scalar * body / price_range))
+            .otherwise(None)
+        )
 
     if offset != 0:
         bop_expr = bop_expr.shift(offset)

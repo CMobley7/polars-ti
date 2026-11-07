@@ -2,8 +2,8 @@
 # =============================================================================
 # Polars KVO (Klinger Volume Oscillator) Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._validate import v_expr, v_pos_int
@@ -39,8 +39,8 @@ def kvo(
     Returns:
         list[pl.Expr]: List of expressions [KVO, KVO_signal]
     """
-    from polars_ti.overlap.hlc3 import hlc3
     from polars_ti.ma import ma
+    from polars_ti.overlap.hlc3 import hlc3
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
@@ -74,7 +74,12 @@ def kvo(
         .then(0.0)
         .otherwise(pl.lit(None))
     )
-    signed_volume = volume_expr * sign
+    started = (
+        (high_expr.is_finite() & low_expr.is_finite() & close_expr.is_finite() & volume_expr.is_finite())
+        .fill_null(False)
+        .cum_max()
+    )
+    signed_volume = pl.when(started.shift(1).fill_null(False)).then(volume_expr * sign).otherwise(None)
 
     # KVO = MA(signed_volume, fast) - MA(signed_volume, slow)
     kvo_fast = ma(name=mamode, source=signed_volume, length=fast, talib=talib)

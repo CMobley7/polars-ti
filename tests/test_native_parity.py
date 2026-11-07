@@ -21,10 +21,10 @@ import warnings
 
 import polars as pl
 import pytest
+from _parity import assert_column, compare_frames
+from parity_exceptions import PARITY_EXCEPTIONS, mode_for
 
 import polars_ti as ti  # noqa: F401 — registers 'ti'
-from _parity import assert_column, compare_frames
-from parity_exceptions import mode_for
 
 FIXTURES = "tests/fixtures"
 SLICE_ROWS = 1500
@@ -122,7 +122,7 @@ def _gradeable(report):
     for k, v in report.items():
         if k.startswith("__"):
             continue
-        if mode_for(k) in ("match_talib", "intentional"):
+        if mode_for(k) in ("match_talib", "intentional", "definition"):
             continue
         if k in NATIVE_DIVERGENCE or k in NATIVE_TODO:
             continue
@@ -132,7 +132,9 @@ def _gradeable(report):
 
 def test_native_parity_has_broad_coverage(native_report):
     # Sanity: the clean native-gradeable set is large (most of the library).
-    assert len(_gradeable(native_report)) > 250
+    corrected = {column for column, entry in PARITY_EXCEPTIONS.items() if entry["mode"] == "definition"}
+    assert corrected <= set(native_report)
+    assert len(_gradeable(native_report)) + len(corrected) > 250
 
 
 def test_native_parity(native_report):

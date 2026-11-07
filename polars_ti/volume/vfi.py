@@ -16,6 +16,9 @@ def vfi(
     vcoef: float = 2.5,
     mamode: str = "ema",
     offset: int = 0,
+    *,
+    high: IntoExpr | None = None,
+    low: IntoExpr | None = None,
 ) -> PlExpr:
     """Polars: Volume Flow Indicator (VFI)
 
@@ -29,11 +32,17 @@ def vfi(
         vcoef: Volume coefficient. Default: 2.5
         mamode: MA type for smoothing. Default: 'ema'
         offset: Shift result by N periods. Default: 0
+        high: Optional high prices; supply together with low for HLC3.
+        low: Optional low prices. Without both, close is the typical-price proxy.
+
+    Raises:
+        ValueError: If only one of high and low is supplied.
 
     Returns:
         pl.Expr: VFI expression
     """
     from polars_ti.ma import ma
+    from polars_ti.overlap.ema import ema
 
     close_expr = v_expr(close)
     volume_expr = v_expr(volume)
@@ -41,31 +50,41 @@ def vfi(
     if close_expr is None or volume_expr is None:
         return None
 
-    # Volume average and clipped volume
-    vave = volume_expr.rolling_mean(window_size=length, min_samples=length).shift(1)
-    vmax = vave * vcoef
+    if (high is None) != (low is None):
+        raise ValueError("VFI requires both high and low, or neither")
+    typical = close_expr
+    if high is not None:
+        high_expr, low_expr = v_expr(high), v_expr(low)
+        if high_expr is None or low_expr is None:
+            raise ValueError("VFI high and low must be column names or expressions")
+        typical = (high_expr + low_expr + close_expr) / 3.0
+    typical = pl.when(typical.is_finite() & (typical > 0)).then(typical).otherwise(None)
+    logarithm = typical.log().diff()
+    cutoff = coef * logarithm.rolling_std(window_size=30, ddof=0) * close_expr
+    average = volume_expr.fill_nan(None).rolling_mean(window_size=length).shift(1)
+    capped = pl.min_horizontal(volume_expr, vcoef * average)
+    movement = typical.diff()
+    valid = movement.is_finite() & cutoff.is_finite() & average.is_finite() & volume_expr.is_finite()
+    flow = (
+        pl.when(valid)
+        .then(pl.when(movement > cutoff).then(capped).when(movement < -cutoff).then(-capped).otherwise(0.0))
+        .otherwise(None)
+    )
+    denominator = pl.when(average != 0).then(average).otherwise(None)
+    vfi_expr = flow.rolling_sum(window_size=length) / denominator
 
-    # min(volume, vmax)
-    vc = pl.min_horizontal(volume_expr, vmax)
-
-    # Money flow with volatility threshold
-    inter = close_expr.diff(1)
-    cutoff = coef * close_expr
-    mf = pl.when(inter.abs() > cutoff).then(inter).otherwise(0.0)
-
-    # Volume-weighted money flow
-    vcp = vc * mf
-
-    # VFI = sum(vcp, length) / rolling_mean(vave, length)
-    vave_mean = vave.rolling_mean(window_size=length, min_samples=length)
-    # Protect against division by zero: null out zero denominators (matches the
-    # baseline ``replace(0, NaN)`` instead of adding eps -> a huge finite spike).
-    vave_mean_safe = pl.when(vave_mean == 0).then(None).otherwise(vave_mean)
-
-    vfi_expr = vcp.rolling_sum(window_size=length, min_samples=length) / vave_mean_safe
-
-    # Smooth with EMA(3)
-    vfi_expr = ma(name=mamode, source=vfi_expr, length=3)
+    raw_valid = vfi_expr.is_finite().fill_null(False)
+    first_average = vfi_expr.rolling_mean(window_size=3)
+    ready = first_average.is_finite().fill_null(False).cum_max()
+    if isinstance(mamode, str) and mamode.lower() == "ema":
+        # Seed once from the first complete raw window, even if a gap
+        # interrupted the first few raw observations.
+        first = ready & ~ready.shift(1).fill_null(False)
+        seeded = pl.when(first).then(first_average).when(ready).then(vfi_expr).otherwise(None)
+        smooth = ema(seeded, length=3, talib=False, presma=False)
+    else:
+        smooth = ma(name=mamode, source=vfi_expr, length=3, talib=False)
+    vfi_expr = pl.when(ready & raw_valid).then(smooth).otherwise(None)
 
     if offset != 0:
         vfi_expr = vfi_expr.shift(offset)

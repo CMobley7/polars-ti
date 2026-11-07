@@ -39,36 +39,24 @@ def test_returns_struct_columns():
 
 
 def test_combined_sar_matches_talib():
-    """The combined PSAR line == talib.SAR exactly after the warmup transient.
-
-    Only the first ~10 bars differ (TA-Lib seeds the first SAR differently from
-    our close-based seed); structure and reversals match TA-Lib thereafter."""
+    """Without a close seed the native stop matches C across the full mask."""
     talib = pytest.importorskip("talib")
     df = pl.read_csv("data/SPY_D.csv", try_parse_dates=True).head(1500)
-    h = df["high"].to_numpy().astype(float)
-    low_ = df["low"].to_numpy().astype(float)
-    ref = talib.SAR(h, low_, acceleration=0.02, maximum=0.2)
-    comb, _, _ = _combined(df)
-    mask = ~np.isnan(comb) & ~np.isnan(ref)
-    mask[:11] = False  # skip the seed-driven warmup transient
-    assert mask.sum() > 1000
-    assert np.max(np.abs(comb[mask] - ref[mask])) < 1e-9
+    high, low = df["high"].to_numpy().astype(float), df["low"].to_numpy().astype(float)
+    result = df.select(psar("high", "low")).to_series().struct.unnest().to_numpy()
+    combined = np.where(np.isnan(result[:, 0]), result[:, 1], result[:, 0])
+    np.testing.assert_allclose(combined, talib.SAR(high, low, acceleration=0.02, maximum=0.2), rtol=0, atol=1e-9)
 
 
-def test_warmup_transient_is_small_and_local():
-    """The pre-fix bug produced a large (>7) global divergence from talib.SAR;
-    after the fix the only divergence is a tiny, local warmup transient."""
-    talib = pytest.importorskip("talib")
-    df = pl.read_csv("data/SPY_D.csv", try_parse_dates=True).head(1500)
-    h = df["high"].to_numpy().astype(float)
-    low_ = df["low"].to_numpy().astype(float)
-    ref = talib.SAR(h, low_, acceleration=0.02, maximum=0.2)
-    comb, _, _ = _combined(df)
-    diff = np.abs(comb - ref)
-    diff[np.isnan(diff)] = 0.0
-    # All divergences > 0.01 are confined to the early warmup (< index 11).
-    assert np.all(np.where(diff > 0.01)[0] < 11)
-    assert np.max(diff) < 0.1
+@pytest.mark.parametrize("offset", [-2, 0, 2])
+def test_explicit_close_seeds_initial_stop(offset):
+    """A close seed is published before the first AF projection."""
+    frame = pl.DataFrame({"high": [3.0, 4.0, 5.0, 6.0], "low": [1.0, 2.0, 3.0, 4.0], "close": [1.5, 3.0, 4.0, 5.0]})
+    result = frame.select(psar("high", "low", "close", offset=offset)).to_series().struct.unnest()
+    np.testing.assert_allclose(
+        result["PSARl_0.02_0.2"].to_numpy(), pl.Series([None, 1.5, 1.55, 1.688]).shift(offset).to_numpy()
+    )
+    assert np.isnan(result["PSARs_0.02_0.2"].to_numpy()).all()
 
 
 def test_long_short_close_reclassification():

@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from _upstream_oracles import stochastic_cycle
 
 from polars_ti.momentum.stc import nb_schaff_tc
 from polars_ti.utils._order_stats import rolling_mad, variable_mean
@@ -67,25 +68,7 @@ def test_stc_full_window_extrema_keep_explicit_carry_policy(input_class):
     else:
         values[:] = np.nan
     window, factor = 7, 0.5
-    first = np.zeros(len(values))
-    smooth = np.zeros(len(values))
-    second = np.zeros(len(values))
-    result = np.zeros(len(values))
-    for i in range(1, len(values)):
-        segment = values[max(0, i - window + 1) : i + 1]
-        low, high = np.min(segment), np.max(segment)
-        span = high - low
-        if span == 0:
-            span = 1
-        first[i] = 100 * (values[i] - low) / span if low > 0 else first[i - 1]
-        smooth[i] = smooth[i - 1] + factor * (first[i] - smooth[i - 1])
-        filtered = smooth[max(0, i - window + 1) : i + 1]
-        low, high = np.min(filtered), np.max(filtered)
-        span = high - low
-        if span == 0:
-            span = 1
-        second[i] = 100 * (smooth[i] - low) / span if span > 0 else second[i - 1]
-        result[i] = result[i - 1] + factor * (second[i] - result[i - 1])
-    actual, actual_smooth = nb_schaff_tc(values, window, factor)
-    np.testing.assert_array_equal(actual, result)
-    np.testing.assert_array_equal(actual_smooth, smooth)
+    expected, expected_first = stochastic_cycle(values, window, factor)
+    actual, actual_first = nb_schaff_tc(values, window, factor)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual_first, expected_first)

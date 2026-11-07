@@ -40,6 +40,7 @@ def xsignals(
     from polars_ti.trend.tsignals import tsignals
 
     signal_expr = v_expr(signal)
+    signal_expr = pl.when(signal_expr.cast(pl.Float64).is_finite()).then(signal_expr).otherwise(None)
 
     if above:
         cross_above = (signal_expr > xa) & (signal_expr.shift(1) <= xa)

@@ -7,6 +7,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._validate import v_expr
 
 
@@ -17,10 +18,8 @@ def _nb_ebsw(close: np.ndarray, length: int, bars: int, initial: bool) -> np.nda
     out = np.full(m, np.nan, dtype=np.float64)
     if m <= length:
         return out
-    out[length - 1] = 0.0
 
     last_hp = 0.0
-    last_close = 0.0
     # filter history [oldest, mid, newest]
     f0 = 0.0
     f1 = 0.0
@@ -40,8 +39,8 @@ def _nb_ebsw(close: np.ndarray, length: int, bars: int, initial: bool) -> np.nda
     c3 = -(a1 * a1)
     c1 = 1.0 - c2 - c3
 
-    for i in range(length, m):
-        hp = 0.5 * (1.0 + alpha1) * (close[i] - last_close) + alpha1 * last_hp
+    for i in range(11, m):
+        hp = 0.5 * (1.0 + alpha1) * (close[i] - close[i - 1]) + alpha1 * last_hp
 
         # roll(filtHist, -1) then overwrite the last element:
         # new uses the (pre-roll) newest f2 and mid f1.
@@ -50,10 +49,10 @@ def _nb_ebsw(close: np.ndarray, length: int, bars: int, initial: bool) -> np.nda
 
         wave = (f0 + f1 + f2) / 3.0
         power = (f0 * f0 + f1 * f1 + f2 * f2) / 3.0
-        out[i] = wave / np.sqrt(power)
+        if i >= length and power > 0.0:
+            out[i] = wave / np.sqrt(power)
 
         last_hp = hp
-        last_close = close[i]
 
     return out
 
@@ -95,7 +94,7 @@ def ebsw(
 
     def compute_ebsw(s: pl.Series) -> pl.Series:
         arr = s.to_numpy().astype(np.float64)
-        out = _nb_ebsw(arr, _length, _bars, _initial)
+        out = run_after_prefix((arr,), lambda arrays: (_nb_ebsw(arrays[0], _length, _bars, _initial),))[0]
         if _offset != 0:
             out = np.roll(out, _offset)
             if _offset > 0:

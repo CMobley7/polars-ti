@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -33,12 +34,12 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
 
     body_long_trail = start_idx - 2 - body_long_period
     body_short_trail = start_idx - 1 - body_short_period
-    body_long_total = float(arr_bl[body_long_trail : start_idx - 2].sum())
-    body_short_total = float(arr_bs[body_short_trail : start_idx - 1].sum())
+    body_long_total = candle_total(arr_bl[body_long_trail : start_idx - 2])
+    body_short_total = candle_total(arr_bs[body_short_trail : start_idx - 1])
     for i in range(start_idx, len(out)):
         if (
-            ca.real_body[i - 2] > AVG_FACTOR[CandleSetting.BodyLong] * body_long_total
-            and ca.real_body[i - 1] <= AVG_FACTOR[CandleSetting.BodyShort] * body_short_total
+            ca.real_body[i - 2] > candle_average(CandleSetting.BodyLong, body_long_total)
+            and ca.real_body[i - 1] <= candle_average(CandleSetting.BodyShort, body_short_total)
             and body_hi[i - 1] < body_hi[i - 2]
             and body_lo[i - 1] > body_lo[i - 2]
             and (

@@ -21,7 +21,7 @@ def fosc(
 
     Formula:
         TSF    = Linear Regression Value projected one bar ahead
-        FOSC   = 100 * (Close - TSF) / Close
+        FOSC   = 100 * (Close - TSF.shift(1)) / Close
 
     Sources:
         Tushar Chande, "The New Technical Trader", 1994
@@ -49,7 +49,7 @@ def fosc(
     # TSF = Time Series Forecast (linreg with tsf=True)
     tsf_expr = linreg(close_expr, length=_length, talib=talib, tsf=True)
 
-    result = pl.lit(100.0) * (close_expr - tsf_expr) / close_expr
+    result = pl.lit(100.0) * (close_expr - tsf_expr.shift(1)) / close_expr
 
     if _offset != 0:
         result = result.shift(_offset)

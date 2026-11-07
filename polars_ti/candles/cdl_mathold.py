@@ -10,9 +10,9 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
     run_pattern,
 )
@@ -61,10 +61,10 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     for i in range(start_idx, len(out)):
         if (
             # 1st long, then 3 small
-            ca.real_body[i - 4] > AVG_FACTOR[CandleSetting.BodyLong] * body_total[4]
-            and ca.real_body[i - 3] < AVG_FACTOR[CandleSetting.BodyShort] * body_total[3]
-            and ca.real_body[i - 2] < AVG_FACTOR[CandleSetting.BodyShort] * body_total[2]
-            and ca.real_body[i - 1] < AVG_FACTOR[CandleSetting.BodyShort] * body_total[1]
+            ca.real_body[i - 4] > candle_average(CandleSetting.BodyLong, body_total[4])
+            and ca.real_body[i - 3] < candle_average(CandleSetting.BodyShort, body_total[3])
+            and ca.real_body[i - 2] < candle_average(CandleSetting.BodyShort, body_total[2])
+            and ca.real_body[i - 1] < candle_average(CandleSetting.BodyShort, body_total[1])
             # white, black, ?, ?, white
             and ca.color[i - 4] == 1
             and ca.color[i - 3] == -1

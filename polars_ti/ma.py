@@ -21,7 +21,6 @@ from polars_ti.overlap.trima import trima
 from polars_ti.overlap.vidya import vidya
 from polars_ti.overlap.wma import wma
 
-
 # MA function mapping
 _PL_MA_FUNCS = {
     "dema": dema,
@@ -42,6 +41,21 @@ _PL_MA_FUNCS = {
     "vidya": vidya,
     "wma": wma,
 }
+
+
+def _oscillator_ma_type(name: str, use_talib: bool) -> int | None:
+    """Resolve an oscillator MA to its TA-Lib enum or a supported native mode."""
+    from polars_ti.utils._core import tal_ma
+
+    if use_talib:
+        try:
+            return tal_ma(name)
+        except ValueError:
+            if name.lower() not in _PL_MA_FUNCS:
+                raise
+    if name.lower() not in _PL_MA_FUNCS:
+        raise ValueError(f"unsupported native moving average: {name!r}")
+    return None
 
 
 def ma(

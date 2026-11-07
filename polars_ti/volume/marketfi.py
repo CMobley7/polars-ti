@@ -5,7 +5,6 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._math import non_zero_range
 from polars_ti.utils._validate import v_expr
 
 
@@ -44,7 +43,7 @@ def marketfi(
 
     _offset = offset
 
-    result = non_zero_range(high_expr, low_expr) / volume_expr
+    result = (high_expr - low_expr) / volume_expr
 
     if _offset != 0:
         result = result.shift(_offset)

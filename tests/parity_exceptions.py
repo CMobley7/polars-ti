@@ -17,6 +17,7 @@ Modes:
   * ``intentional``   — NEW deliberately diverges from OLD by a documented
                         convention (ddof, seed, normalization). Not graded
                         against OLD; pinned by its own dedicated test if at all.
+  * ``definition``    — corrected formula graded by a named independent test.
   * ``broken_todo``   — NEW is currently broken/missing/all-NaN (COMPARISON_REPORT
                         §3, §6). A forthcoming parity test should ``xfail`` on
                         these today (they are fixed in WS2–WS4), so the suite
@@ -119,18 +120,12 @@ _INTENTIONAL = {
     # by tests/overlap/test_vidya_polars.py (max_abs ~5.7e-14), not the OLD
     # goldens (which baked in the zero-seed bug). NEW diverges in BOTH modes.
     "VIDYA_14": "classic 1474768: SMA-seed recurrence; no TA-Lib equiv; pinned vs classic fork (native), not OLD golden",
-    # classic 9258bf6: PSAR reversal test now uses the GUARDED SAR (guard spans
-    # the prior TWO bars' high/low) and long/short are reclassified from the
-    # combined SAR using close (SAR<close->long, else short), matching TA-Lib.
-    # TA-Lib's SAR is a single series with no af/reversal columns, so these can't
-    # be folded onto talib_reference; the combined SAR line is validated against
-    # talib.SAR (== exactly after the warmup transient) by
-    # tests/trend/test_psar_polars.py. NEW diverges from the OLD goldens (which
-    # baked in the pre-fix reversal/guard logic) in BOTH modes.
-    "PSARl_0.02_0.2": "classic 9258bf6: guarded reversal + 2-bar guard + close reclassify; combined SAR == talib.SAR (pinned by test)",
-    "PSARs_0.02_0.2": "classic 9258bf6: guarded reversal + 2-bar guard + close reclassify; combined SAR == talib.SAR (pinned by test)",
-    "PSARaf_0.02_0.2": "classic 9258bf6: acceleration factor follows the TA-Lib-aligned reversal logic; no TA-Lib equivalent column",
-    "PSARr_0.02_0.2": "classic 9258bf6: reversal flag follows the TA-Lib-aligned guarded reversal; no TA-Lib equivalent column",
+    # SAR alone omits metadata and cannot represent close-seeded stops. Compare
+    # compatible stops to C and verify AF/reversals against independent examples.
+    "PSARl_0.02_0.2": "corrected SAR seed and touch reversal — test_psar_seed_touch_and_metadata",
+    "PSARs_0.02_0.2": "corrected SAR seed and touch reversal — test_psar_seed_touch_and_metadata",
+    "PSARaf_0.02_0.2": "corrected SAR AF recurrence — test_psar_seed_touch_and_metadata",
+    "PSARr_0.02_0.2": "corrected SAR touch reversal — test_psar_seed_touch_and_metadata",
     # EMA-seed alignment: the native EMA warmup seed was corrected to match
     # TA-Lib on leading-NaN/cascaded inputs (was 1 bar early). These indicators
     # feed a leading-NaN diff/signed series into the native EMA, so their native
@@ -269,6 +264,24 @@ _FIXED_GROUPS = {
     ],
 }
 
+# The November 2026 fixes supersede these exact historical columns. Dedicated
+# independent regressions are mandatory for every entry (see the test named).
+_CORRECTED_DEFINITION = {
+    "EBSW_40_10": "source recurrence and warmup — test_ebsw_source_recurrence",
+    "KST_10_15_20_30_10_10_10_15": "weighted percentage ROC without a second x100 — test_kst_weighted_percentage_roc",
+    "KSTs_9": "signal of corrected KST — test_kst_weighted_percentage_roc",
+    "NVI_1": "compound fractional return on declining volume — test_nvi_compounds",
+    "PVT": "fractional returns with local undefined seed — test_pvt_fractional_returns",
+    "STC_10_12_26_0.5": "nested complete stochastic windows — test_stc_complete_nested_windows_and_translation",
+    "STCstoch_10_12_26_0.5": "first complete stochastic window — test_stc_complete_nested_windows_and_translation",
+    "SUPERT_7_3.0": "independent resets of both bands — test_supertrend_both_band_ratchets",
+    "SUPERTd_7_3.0": "band-dependent direction, ATR warmup — test_supertrend_same_atr_and_band_order_as_c",
+    "SUPERTl_7_3.0": "long stop from corrected final band — test_supertrend_both_band_ratchets",
+    "SUPERTs_7_3.0": "short stop from corrected final band — test_supertrend_both_band_ratchets",
+    "VFI_130": "HLC3 signed capped volume and lagged denominator — test_vfi_signed_capped_volume",
+}
+
+
 # --- Still broken / missing / all-NaN in NEW (COMPARISON_REPORT §3, §6) --------
 # A parity test xfails on these today; they are remediated in WS2 (restore broken
 # indicators), WS3 (presma seeding), WS4 (discrete bugs). As each is fixed it is
@@ -291,6 +304,8 @@ def _build() -> dict[str, dict]:
         reg[col] = {"mode": "match_talib", "tol": None if exact else 1e-6, "note": note}
     for col, note in _INTENTIONAL.items():
         reg[col] = {"mode": "intentional", "tol": None, "note": note}
+    for col, note in _CORRECTED_DEFINITION.items():
+        reg[col] = {"mode": "definition", "tol": None, "note": note}
     for group, cols in _BROKEN_TODO_GROUPS.items():
         for col in cols:
             # Keep the first registration if a column appears twice; broken_todo

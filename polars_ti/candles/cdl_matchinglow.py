@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -28,13 +29,13 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     arr_eq = ca._ranges[CandleSetting.Equal]
 
     equal_trail = start_idx - 1 - equal_period
-    equal_total = float(arr_eq[equal_trail : start_idx - 1].sum())
+    equal_total = candle_total(arr_eq[equal_trail : start_idx - 1])
     for i in range(start_idx, len(out)):
         if (
             ca.color[i - 1] == -1
             and ca.color[i] == -1
-            and ca.close[i] <= ca.close[i - 1] + AVG_FACTOR[CandleSetting.Equal] * equal_total
-            and ca.close[i] >= ca.close[i - 1] - AVG_FACTOR[CandleSetting.Equal] * equal_total
+            and ca.close[i] <= ca.close[i - 1] + candle_average(CandleSetting.Equal, equal_total)
+            and ca.close[i] >= ca.close[i - 1] - candle_average(CandleSetting.Equal, equal_total)
         ):
             out[i] = 100
 

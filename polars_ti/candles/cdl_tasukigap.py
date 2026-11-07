@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -30,7 +31,7 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     body_lo = ca.body_low
 
     near_trail = start_idx - near_period
-    near_total = float(arr_nr[near_trail - 1 : start_idx - 1].sum())
+    near_total = candle_total(arr_nr[near_trail - 1 : start_idx - 1])
     for i in range(start_idx, len(out)):
         if (
             body_lo[i - 1] > body_hi[i - 2]
@@ -40,7 +41,7 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             and ca.open[i] > ca.open[i - 1]
             and ca.close[i] < ca.open[i - 1]
             and ca.close[i] > body_hi[i - 2]
-            and abs(ca.real_body[i - 1] - ca.real_body[i]) < AVG_FACTOR[CandleSetting.Near] * near_total
+            and abs(ca.real_body[i - 1] - ca.real_body[i]) < candle_average(CandleSetting.Near, near_total)
         ) or (
             body_hi[i - 1] < body_lo[i - 2]
             and ca.color[i - 1] == -1
@@ -49,7 +50,7 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             and ca.open[i] > ca.close[i - 1]
             and ca.close[i] > ca.open[i - 1]
             and ca.close[i] < body_lo[i - 2]
-            and abs(ca.real_body[i - 1] - ca.real_body[i]) < AVG_FACTOR[CandleSetting.Near] * near_total
+            and abs(ca.real_body[i - 1] - ca.real_body[i]) < candle_average(CandleSetting.Near, near_total)
         ):
             out[i] = ca.color[i - 1] * 100
 

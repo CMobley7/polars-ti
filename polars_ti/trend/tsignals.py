@@ -39,7 +39,7 @@ def tsignals(
             stacklevel=2,
         )
     trend_expr = v_expr(trend)
-    trends = trend_expr.cast(pl.Int64)
+    trends = pl.when(trend_expr.cast(pl.Float64).is_nan()).then(None).otherwise(trend_expr).cast(pl.Int64)
     trades = trends.diff().shift(trade_offset).fill_null(0).cast(pl.Int64)
     entries = (trades > 0).cast(pl.Int64)
     exits = (trades < 0).cast(pl.Int64)

@@ -25,7 +25,7 @@ def dpo(
     Formula:
         t = int(0.5 * length) + 1
         centered: DPO = close.shift(t) - SMA(close, length), then shift(-t)
-        non-centered: DPO = close - SMA(close, length).shift(t)
+        non-centered: DPO = close.shift(t) - SMA(close, length)
 
     Args:
         close: Column name or pl.Expr for input values
@@ -48,7 +48,7 @@ def dpo(
     if _centered:
         dpo_expr = (close_expr.shift(t) - ma_expr).shift(-t)
     else:
-        dpo_expr = close_expr - ma_expr.shift(t)
+        dpo_expr = close_expr.shift(t) - ma_expr
 
     if offset != 0:
         dpo_expr = dpo_expr.shift(offset)

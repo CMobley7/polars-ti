@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -43,17 +44,17 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     body_short_trail = start_idx - body_short_period
 
     # Seed ShadowVeryShort totals [2], [1], [0]
-    svs_total_2 = float(arr_svs[svs_trail - 2 : start_idx - 2].sum())
-    svs_total_1 = float(arr_svs[svs_trail - 1 : start_idx - 1].sum())
-    svs_total_0 = float(arr_svs[svs_trail:start_idx].sum())
+    svs_total_2 = candle_total(arr_svs[svs_trail - 2 : start_idx - 2])
+    svs_total_1 = candle_total(arr_svs[svs_trail - 1 : start_idx - 1])
+    svs_total_0 = candle_total(arr_svs[svs_trail:start_idx])
     # Seed Near totals [2], [1] (not [0])
-    near_total_2 = float(arr_nr[near_trail - 2 : start_idx - 2].sum())
-    near_total_1 = float(arr_nr[near_trail - 1 : start_idx - 1].sum())
+    near_total_2 = candle_total(arr_nr[near_trail - 2 : start_idx - 2])
+    near_total_1 = candle_total(arr_nr[near_trail - 1 : start_idx - 1])
     # Seed Far totals [2], [1] (not [0])
-    far_total_2 = float(arr_fr[far_trail - 2 : start_idx - 2].sum())
-    far_total_1 = float(arr_fr[far_trail - 1 : start_idx - 1].sum())
+    far_total_2 = candle_total(arr_fr[far_trail - 2 : start_idx - 2])
+    far_total_1 = candle_total(arr_fr[far_trail - 1 : start_idx - 1])
     # Seed BodyShort total
-    body_short_total = float(arr_bs[body_short_trail:start_idx].sum())
+    body_short_total = candle_total(arr_bs[body_short_trail:start_idx])
     O = ca.open
     C = ca.close
 
@@ -62,30 +63,30 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             # 1st white
             ca.color[i - 2] == 1
             # 1st: very short upper shadow
-            and ca.upper_shadow[i - 2] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_2
+            and ca.upper_shadow[i - 2] < candle_average(CandleSetting.ShadowVeryShort, svs_total_2)
             # 2nd white
             and ca.color[i - 1] == 1
             # 2nd: very short upper shadow
-            and ca.upper_shadow[i - 1] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_1
+            and ca.upper_shadow[i - 1] < candle_average(CandleSetting.ShadowVeryShort, svs_total_1)
             # 3rd white
             and ca.color[i] == 1
             # 3rd: very short upper shadow
-            and ca.upper_shadow[i] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_0
+            and ca.upper_shadow[i] < candle_average(CandleSetting.ShadowVeryShort, svs_total_0)
             # Consecutive higher closes
             and C[i] > C[i - 1]
             and C[i - 1] > C[i - 2]
             # 2nd opens within/near 1st real body
             and O[i - 1] > O[i - 2]
-            and O[i - 1] <= C[i - 2] + AVG_FACTOR[CandleSetting.Near] * near_total_2
+            and O[i - 1] <= C[i - 2] + candle_average(CandleSetting.Near, near_total_2)
             # 3rd opens within/near 2nd real body
             and O[i] > O[i - 1]
-            and O[i] <= C[i - 1] + AVG_FACTOR[CandleSetting.Near] * near_total_1
+            and O[i] <= C[i - 1] + candle_average(CandleSetting.Near, near_total_1)
             # 2nd not far shorter than 1st
-            and ca.real_body[i - 1] > ca.real_body[i - 2] - AVG_FACTOR[CandleSetting.Far] * far_total_2
+            and ca.real_body[i - 1] > ca.real_body[i - 2] - candle_average(CandleSetting.Far, far_total_2)
             # 3rd not far shorter than 2nd
-            and ca.real_body[i] > ca.real_body[i - 1] - AVG_FACTOR[CandleSetting.Far] * far_total_1
+            and ca.real_body[i] > ca.real_body[i - 1] - candle_average(CandleSetting.Far, far_total_1)
             # 3rd: not short real body
-            and ca.real_body[i] > AVG_FACTOR[CandleSetting.BodyShort] * body_short_total
+            and ca.real_body[i] > candle_average(CandleSetting.BodyShort, body_short_total)
         ):
             out[i] = 100  # Always bullish
 

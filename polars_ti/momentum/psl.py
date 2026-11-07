@@ -48,12 +48,14 @@ def psl(
     if close_expr is None:
         return None
 
+    valid = close_expr.is_finite()
     # Calculate diff based on open or drift
     if open_ is not None:
         open_expr = v_expr(open_)
         if open_expr is None:
             return None
         # sign(close - open): positive = +1, negative/zero = 0 after clipping
+        valid = valid & open_expr.is_finite()
         diff = (close_expr - open_expr).sign()
     else:
         # sign(close.diff(drift))
@@ -62,7 +64,8 @@ def psl(
     # Fill NaN with 0, then clip to count only positive (rising) periods
     diff = diff.fill_nan(0.0).fill_null(0.0)
     # When diff <= 0, set to 0; when diff > 0, keep as 1
-    diff = pl.when(diff > 0).then(1.0).otherwise(0.0)
+    started = valid.fill_null(False).cum_max()
+    diff = pl.when(started).then(pl.when(diff > 0).then(1.0).otherwise(0.0)).otherwise(None)
 
     # PSL = scalar * rolling_sum(diff) / length
     psl = scalar * diff.rolling_sum(length) / length

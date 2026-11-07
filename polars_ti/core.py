@@ -215,8 +215,8 @@ from polars_ti.statistics.md import md
 from polars_ti.statistics.median import median
 from polars_ti.statistics.quantile import quantile
 from polars_ti.statistics.skew import skew
-from polars_ti.statistics.stdev import stdev
 from polars_ti.statistics.stderr import stderr
+from polars_ti.statistics.stdev import stdev
 from polars_ti.statistics.tos_stdevall import tos_stdevall
 from polars_ti.statistics.variance import variance
 from polars_ti.statistics.zscore import zscore
@@ -254,8 +254,8 @@ from polars_ti.volatility.aberration import aberration
 from polars_ti.volatility.accbands import accbands
 from polars_ti.volatility.atr import atr
 from polars_ti.volatility.atrts import atrts
-from polars_ti.volatility.avsl import avsl
 from polars_ti.volatility.avolume import avolume
+from polars_ti.volatility.avsl import avsl
 from polars_ti.volatility.bbands import bbands
 from polars_ti.volatility.chandelier_exit import chandelier_exit
 from polars_ti.volatility.cvi import cvi
@@ -516,8 +516,8 @@ class TechnicalIndicators:
         import inspect
         import warnings
 
-        from polars_ti.utils._study import Study
         from polars_ti.maps import Category
+        from polars_ti.utils._study import Study
 
         if errors not in ("warn", "raise", "ignore"):
             raise ValueError(f"errors must be one of 'warn'|'raise'|'ignore', got {errors!r}")
@@ -531,6 +531,7 @@ class TechnicalIndicators:
 
         # Collected (indicator, exception) pairs for the "warn" summary.
         failures: list[tuple[str, BaseException]] = []
+        unused_keys = set(kwargs)
 
         def _handle_failure(kind: str, exc: BaseException) -> None:
             """Apply the configured error policy to a failed indicator."""
@@ -586,7 +587,7 @@ class TechnicalIndicators:
             it, instead of raising TypeError on strict signatures.
             """
             fn = getattr(self, kind.lower(), None)
-            if fn is None:
+            if not callable(fn) or kind.startswith("_") or kind.lower() in _NON_INDICATOR_METHODS:
                 # An unresolvable kind (e.g. a misspelled name in a custom Study)
                 # must honor the errors= contract, not vanish silently: raise under
                 # "raise", surface in the summary under "warn", skip under "ignore".
@@ -599,6 +600,7 @@ class TechnicalIndicators:
                 filtered = {k: v for k, v in studywide_kw.items() if k in accepted}
             # Study-wide values win over spec on key collisions (historical
             # precedence); spec keys the filter dropped are still forwarded.
+            unused_keys.difference_update(filtered)
             kw = {**spec_kw, **filtered}
             try:
                 result = fn(**kw)
@@ -636,6 +638,11 @@ class TechnicalIndicators:
 
         def _finalize() -> pl.DataFrame:
             """Emit the collected-failure summary (warn mode) and return df."""
+            if unused_keys:
+                names = ", ".join(sorted(unused_keys))
+                _handle_failure(
+                    "study-wide arguments", TypeError(f"No indicator accepts study-wide arguments: {names}")
+                )
             if errors == "warn" and failures:
                 names = ", ".join(sorted({k for k, _ in failures}))
                 detail = "; ".join(f"{k}: {type(e).__name__}: {e}" for k, e in failures)
@@ -685,15 +692,28 @@ class TechnicalIndicators:
                         _run(kind, {}, studywide)
                 return _finalize()
 
-            # Custom Study: study.ti is a list of indicator dicts
-            for ind_spec in study.ti:
-                if not isinstance(ind_spec, dict) or "kind" not in ind_spec:
+            # Validate entries before dispatch without changing the Study object.
+            if not isinstance(study.ti, list):
+                _handle_failure("study entries", TypeError("Study entries must be a list of indicator dictionaries"))
+                return _finalize()
+            for index, ind_spec in enumerate(study.ti):
+                label = f"Study entry {index}"
+                if not isinstance(ind_spec, dict):
+                    _handle_failure(label, TypeError(f"{label} must be an indicator dictionary"))
                     continue
-                # Shallow-copy so we never mutate the Study definition
-                spec_kw = {k: v for k, v in ind_spec.items() if k != "kind"}
-                studywide = dict(kwargs)
-                studywide["talib"] = talib
-                _run(ind_spec["kind"], spec_kw, studywide)
+                if "kind" not in ind_spec:
+                    _handle_failure(label, ValueError(f"{label} is missing 'kind'"))
+                    continue
+                kind = ind_spec["kind"]
+                if not isinstance(kind, str):
+                    _handle_failure(label, TypeError(f"{label} 'kind' must be a string"))
+                    continue
+                if any(not isinstance(key, str) for key in ind_spec):
+                    _handle_failure(label, TypeError(f"{label} parameter names must be strings"))
+                    continue
+                spec_kw = {key: value for key, value in ind_spec.items() if key != "kind"}
+                studywide = {**kwargs, "talib": talib}
+                _run(kind, spec_kw, studywide)
 
             return _finalize()
         finally:
@@ -2098,13 +2118,43 @@ class TechnicalIndicators:
         v = self._col(volume or kw.pop("volume", "volume"))
         return self._post_process(pvt(c, v, **kw), **kw)
 
-    def vfi(self, high=None, low=None, close=None, volume=None, **kw):
-        # vfi() signature is vfi(close, volume, ...); high/low are unused.
+    def vfi(
+        self,
+        high: str | None = None,
+        low: str | None = None,
+        close: str | None = None,
+        volume: str | None = None,
+        **kw,
+    ) -> pl.DataFrame | None:
+        """Calculate VFI with available HLC3 columns or the close-only proxy.
+
+        Args:
+            high: High column; supply together with low to override defaults.
+            low: Low column; supply together with high to override defaults.
+            close: Close column. Defaults to "close".
+            volume: Volume column. Defaults to "volume".
+            **kw: VFI and accessor output options.
+
+        Returns:
+            A frame with the VFI result, or the appended frame when requested.
+
+        Raises:
+            ValueError: If only one high/low input is available or supplied.
+            KeyError: If an explicitly named input column does not exist.
+        """
         c = self._col(close or kw.pop("close", "close"))
         v = self._col(volume or kw.pop("volume", "volume"))
-        kw.pop("high", None)
-        kw.pop("low", None)
-        return self._post_process(vfi(c, v, **kw), **kw)
+        high = high if high is not None else kw.pop("high", None)
+        low = low if low is not None else kw.pop("low", None)
+        if high is None and low is None:
+            columns = {name.lower() for name in self._df.columns}
+            high = "high" if "high" in columns else None
+            low = "low" if "low" in columns else None
+        if (high is None) != (low is None):
+            raise ValueError("VFI requires both high and low columns, or neither")
+        h = self._col(high) if high is not None else None
+        l = self._col(low) if low is not None else None
+        return self._post_process(vfi(c, v, high=h, low=l, **kw), **kw)
 
     def vhm(self, close=None, volume=None, **kw):
         # vhm() signature is vhm(volume, ...); 'close' is unused.

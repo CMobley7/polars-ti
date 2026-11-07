@@ -1,0 +1,838 @@
+{
+  "review_date": "2026-11-06 America/New_York",
+  "upstream_repository": "xgboosted/pandas-ta-classic",
+  "upstream_start_inclusive": "f8a9788f390309722de2ae64318587576b221cde",
+  "upstream_end_inclusive": "ee71ae7b044d54ef0e628d82192dfd3c00e4ccc3",
+  "local_repository": "CMobley7/polars-ti",
+  "local_head": "07187c6a50d5a3b2c29d226bf591410e5dada9ed",
+  "commit_count_including_start": 812,
+  "commits_after_start": 811,
+  "merge_count": 335,
+  "merges_with_nonempty_remerge_diff": 36,
+  "merges_with_runtime_remerge_diff": 14,
+  "nonmerge_commits_touching_runtime": 255,
+  "environment": {
+    "python": "3.14.7",
+    "polars": "1.44.2",
+    "numpy": "2.5.3",
+    "numba": "0.67.0",
+    "pandas": "2.3.3",
+    "TA-Lib": "0.8.0",
+    "TA-Lib C": "0.8.1 (Sep 13 2026 22:19:16)"
+  },
+  "baseline_tests": {
+    "passed": 3416,
+    "skipped": 56,
+    "seconds": 48.07
+  },
+  "probe_note": "Read-only measurements; differs means a candidate discrepancy, not automatically a defect. See report for convention decisions, independent references, and known native RSI differences. Upstream source archive uses only a generated _version.py metadata shim.",
+  "observations": [
+    {
+      "probe": "fosc vs upstream",
+      "result": "differs",
+      "different_cells": "687",
+      "mask_differences": "1",
+      "max_abs_on_common": "1.7298686960158138",
+      "actual_finite": "687",
+      "expected_finite": "686"
+    },
+    {
+      "probe": "dpo vs upstream",
+      "result": "differs",
+      "different_cells": "681",
+      "mask_differences": "11",
+      "max_abs_on_common": "14.710965709186596",
+      "actual_finite": "670",
+      "expected_finite": "681"
+    },
+    {
+      "probe": "kst vs upstream",
+      "result": "differs",
+      "different_cells": "1304",
+      "mask_differences": "0",
+      "max_abs_on_common": "10535.914825506838",
+      "actual_finite": "1304",
+      "expected_finite": "1304"
+    },
+    {
+      "probe": "stc vs upstream",
+      "result": "differs",
+      "different_cells": "1231",
+      "mask_differences": "27",
+      "max_abs_on_common": "99.99995845103871",
+      "actual_finite": "2025",
+      "expected_finite": "1998"
+    },
+    {
+      "probe": "ebsw vs upstream",
+      "result": "differs",
+      "different_cells": "137",
+      "mask_differences": "1",
+      "max_abs_on_common": "1.987237435132292",
+      "actual_finite": "661",
+      "expected_finite": "660"
+    },
+    {
+      "probe": "ttm_trend vs upstream",
+      "result": "differs",
+      "different_cells": "52",
+      "mask_differences": "6",
+      "max_abs_on_common": "2.0",
+      "actual_finite": "700",
+      "expected_finite": "694"
+    },
+    {
+      "probe": "nvi vs upstream",
+      "result": "differs",
+      "different_cells": "699",
+      "mask_differences": "0",
+      "max_abs_on_common": "161.82210017229067",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "pvt vs upstream",
+      "result": "differs",
+      "different_cells": "699",
+      "mask_differences": "0",
+      "max_abs_on_common": "19443.151243922533",
+      "actual_finite": "699",
+      "expected_finite": "699"
+    },
+    {
+      "probe": "vfi vs upstream",
+      "result": "differs",
+      "different_cells": "439",
+      "mask_differences": "0",
+      "max_abs_on_common": "18.036919379016293",
+      "actual_finite": "439",
+      "expected_finite": "439"
+    },
+    {
+      "probe": "NVI compound identity",
+      "result": "differs",
+      "different_cells": "3",
+      "mask_differences": "0",
+      "max_abs_on_common": "301.0",
+      "actual_finite": "4",
+      "expected_finite": "4"
+    },
+    {
+      "probe": "PVT fractional identity",
+      "result": "differs",
+      "different_cells": "3",
+      "mask_differences": "0",
+      "max_abs_on_common": "5940.0",
+      "actual_finite": "3",
+      "expected_finite": "3"
+    },
+    {
+      "probe": "PVI compound identity already present",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "2.842170943040401e-14",
+      "actual_finite": "4",
+      "expected_finite": "4"
+    },
+    {
+      "probe": "kst vs source transcription",
+      "result": "differs",
+      "different_cells": "656",
+      "mask_differences": "0",
+      "max_abs_on_common": "10535.914825506838",
+      "actual_finite": "656",
+      "expected_finite": "656"
+    },
+    {
+      "probe": "stc vs source transcription",
+      "result": "differs",
+      "different_cells": "636",
+      "mask_differences": "18",
+      "max_abs_on_common": "99.99995845103871",
+      "actual_finite": "675",
+      "expected_finite": "657"
+    },
+    {
+      "probe": "ebsw vs source transcription",
+      "result": "differs",
+      "different_cells": "137",
+      "mask_differences": "1",
+      "max_abs_on_common": "1.987237435132292",
+      "actual_finite": "661",
+      "expected_finite": "660"
+    },
+    {
+      "probe": "ttm_trend vs source transcription",
+      "result": "differs",
+      "different_cells": "52",
+      "mask_differences": "6",
+      "max_abs_on_common": "2.0",
+      "actual_finite": "700",
+      "expected_finite": "694"
+    },
+    {
+      "probe": "vfi vs source transcription",
+      "result": "differs",
+      "different_cells": "439",
+      "mask_differences": "0",
+      "max_abs_on_common": "18.03691937901629",
+      "actual_finite": "439",
+      "expected_finite": "439"
+    },
+    {
+      "probe": "fisher price-scale invariance",
+      "result": "differs",
+      "different_cells": "1381",
+      "mask_differences": "0",
+      "max_abs_on_common": "11.648978641823295",
+      "actual_finite": "1383",
+      "expected_finite": "1383"
+    },
+    {
+      "probe": "msw price-scale invariance",
+      "result": "differs",
+      "different_cells": "1388",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.9999999999195748",
+      "actual_finite": "1390",
+      "expected_finite": "1390"
+    },
+    {
+      "probe": "PSAR vs installed SAR",
+      "result": "differs",
+      "different_cells": "6",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.1178881648751684",
+      "actual_finite": "699",
+      "expected_finite": "699"
+    },
+    {
+      "probe": "upstream PSAR vs installed SAR",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.4210854715202004e-14",
+      "actual_finite": "699",
+      "expected_finite": "699"
+    },
+    {
+      "probe": "fisher interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "400"
+    },
+    {
+      "probe": "jma interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "kama interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "hwma interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "lrsi interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "macd interior gap",
+      "finite_cells_after_row_500": "600",
+      "cells_after_row_500": "600"
+    },
+    {
+      "probe": "ssf interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "vidya interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "ebsw interior gap",
+      "finite_cells_after_row_500": "0",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "rsx interior gap",
+      "finite_cells_after_row_500": "200",
+      "cells_after_row_500": "200"
+    },
+    {
+      "probe": "ha interior gap",
+      "finite_cells_after_row_500": "200",
+      "cells_after_row_500": "800"
+    },
+    {
+      "probe": "psar interior gap",
+      "finite_cells_after_row_500": "600",
+      "cells_after_row_500": "800"
+    },
+    {
+      "probe": "supertrend first five rows",
+      "values": "[[nan, nan, nan, nan], [nan, nan, nan, nan], [nan, nan, nan, nan], [nan, nan, nan, nan], [nan, nan, nan, nan]]"
+    },
+    {
+      "probe": "qqe first five rows",
+      "values": "[[nan, nan, nan, nan], [nan, nan, nan, nan], [nan, nan, nan, nan], [nan, nan, nan, nan], [nan, nan, nan, nan]]"
+    },
+    {
+      "probe": "thermo first five rows",
+      "values": "[[nan, nan, 0.0, 0.0], [0.37311232292864815, nan, 0.0, 0.0], [0.5128149992477802, nan, 0.0, 0.0], [0.45144748863009454, nan, 0.0, 0.0], [0.613607846471993, nan, 0.0, 0.0]]"
+    },
+    {
+      "probe": "squeeze first five rows",
+      "values": "[[nan, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 1.0]]"
+    },
+    {
+      "probe": "squeeze_pro first five rows",
+      "values": "[[nan, 0.0, 0.0, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 0.0, 0.0, 1.0], [nan, 0.0, 0.0, 0.0, 0.0, 1.0]]"
+    },
+    {
+      "probe": "stc first five rows",
+      "values": "[[nan, nan, nan], [nan, nan, nan], [nan, nan, nan], [nan, nan, nan], [nan, nan, nan]]"
+    },
+    {
+      "probe": "rsx first five rows",
+      "values": "[[nan], [nan], [nan], [nan], [nan]]"
+    },
+    {
+      "probe": "lrsi first five rows",
+      "values": "[[0.0], [28.571428571428573], [27.228648111406503], [19.86787933969087], [30.422421556233967]]"
+    },
+    {
+      "probe": "ebsw first five rows",
+      "values": "[[nan], [nan], [nan], [nan], [nan]]"
+    },
+    {
+      "probe": "wad first five rows",
+      "values": "[[nan], [-0.9706628517589593], [-1.9293612578139374], [-2.691483687771992], [-1.6225664130530078]]"
+    },
+    {
+      "probe": "ttm_trend first five rows",
+      "values": "[[-1.0], [-1.0], [-1.0], [-1.0], [-1.0]]"
+    },
+    {
+      "probe": "true_range flat last row",
+      "values": "[0.0]"
+    },
+    {
+      "probe": "bop flat last row",
+      "values": "[1.0]"
+    },
+    {
+      "probe": "cci flat last row",
+      "values": "[0.0]"
+    },
+    {
+      "probe": "cmo flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "er flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "rsi flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "willr flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "stoch flat last row",
+      "values": "[nan, nan, nan]"
+    },
+    {
+      "probe": "stochrsi flat last row",
+      "values": "[nan, nan]"
+    },
+    {
+      "probe": "chop flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "vhf flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "rvi flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "bbands flat last row",
+      "values": "[100.0, 100.0, 100.0, 0.0, nan]"
+    },
+    {
+      "probe": "marketfi flat last row",
+      "values": "[2.220446049250313e-19]"
+    },
+    {
+      "probe": "ad flat last row",
+      "values": "[0.0]"
+    },
+    {
+      "probe": "cmf flat last row",
+      "values": "[0.0]"
+    },
+    {
+      "probe": "mfi flat last row",
+      "values": "[nan]"
+    },
+    {
+      "probe": "zscore parameter column collision",
+      "default_columns": "['ZS_30']",
+      "altered_columns": "['ZS_30']"
+    },
+    {
+      "probe": "dpo parameter column collision",
+      "default_columns": "['DPO_20']",
+      "altered_columns": "['DPO_20']"
+    },
+    {
+      "probe": "fosc direct TA-Lib 0.8.1 oracle",
+      "result": "differs",
+      "different_cells": "687",
+      "mask_differences": "1",
+      "max_abs_on_common": "1.7298686960160012",
+      "actual_finite": "687",
+      "expected_finite": "686"
+    },
+    {
+      "probe": "dpo direct TA-Lib 0.8.1 oracle",
+      "result": "differs",
+      "different_cells": "681",
+      "mask_differences": "11",
+      "max_abs_on_common": "14.710965709186752",
+      "actual_finite": "670",
+      "expected_finite": "681"
+    },
+    {
+      "probe": "pvt direct TA-Lib 0.8.1 oracle",
+      "result": "differs",
+      "different_cells": "700",
+      "mask_differences": "1",
+      "max_abs_on_common": "19443.151243922533",
+      "actual_finite": "699",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "nvi direct TA-Lib 0.8.1 oracle",
+      "result": "differs",
+      "different_cells": "699",
+      "mask_differences": "0",
+      "max_abs_on_common": "161.82210017229227",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "mfi missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "13",
+      "mask_differences": "13",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "699",
+      "expected_finite": "686"
+    },
+    {
+      "probe": "ha missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "2100",
+      "mask_differences": "2100",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "700",
+      "expected_finite": "2800"
+    },
+    {
+      "probe": "rsx missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "686",
+      "mask_differences": "13",
+      "max_abs_on_common": "44.38044901134463",
+      "actual_finite": "700",
+      "expected_finite": "687"
+    },
+    {
+      "probe": "ebsw missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "153",
+      "mask_differences": "17",
+      "max_abs_on_common": "1.9772930284225416",
+      "actual_finite": "678",
+      "expected_finite": "661"
+    },
+    {
+      "probe": "psar missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "14",
+      "mask_differences": "1",
+      "max_abs_on_common": "1.0",
+      "actual_finite": "2098",
+      "expected_finite": "2099"
+    },
+    {
+      "probe": "kvo missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "1095",
+      "mask_differences": "2",
+      "max_abs_on_common": "13.924628093005566",
+      "actual_finite": "1280",
+      "expected_finite": "1278"
+    },
+    {
+      "probe": "obv missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "700",
+      "mask_differences": "700",
+      "max_abs_on_common": "no common finite cells",
+      "actual_finite": "0",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "aobv missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "4171",
+      "mask_differences": "3484",
+      "max_abs_on_common": "1.0",
+      "actual_finite": "1400",
+      "expected_finite": "4884"
+    },
+    {
+      "probe": "qqe missing-prefix invariance",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "2084",
+      "expected_finite": "2084"
+    },
+    {
+      "probe": "supertrend missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "7",
+      "mask_differences": "7",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "2086",
+      "expected_finite": "2079"
+    },
+    {
+      "probe": "psl missing-prefix invariance",
+      "result": "differs",
+      "different_cells": "11",
+      "mask_differences": "11",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "700",
+      "expected_finite": "689"
+    },
+    {
+      "probe": "aroon missing-prefix invariance",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "2058",
+      "expected_finite": "2058"
+    },
+    {
+      "probe": "cdl_doji interior-gap recovery",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "cdl_shortline interior-gap recovery",
+      "result": "differs",
+      "different_cells": "51",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "cdl_longline interior-gap recovery",
+      "result": "differs",
+      "different_cells": "44",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "cdl_hammer interior-gap recovery",
+      "result": "differs",
+      "different_cells": "2",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "cdl_engulfing interior-gap recovery",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "cdl_longleggeddoji exact-threshold TA-Lib parity",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "11",
+      "expected_finite": "11"
+    },
+    {
+      "probe": "cdl_shortline exact-threshold TA-Lib parity",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "11",
+      "expected_finite": "11"
+    },
+    {
+      "probe": "cdl_doji exact-threshold TA-Lib parity",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "100.0",
+      "actual_finite": "11",
+      "expected_finite": "11"
+    },
+    {
+      "probe": "supertrend source check",
+      "result": "differs",
+      "different_cells": "7",
+      "mask_differences": "7",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "693",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "cksp source check",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.4210854715202004e-14",
+      "actual_finite": "1364",
+      "expected_finite": "1364"
+    },
+    {
+      "probe": "qqe source check",
+      "result": "differs",
+      "different_cells": "325",
+      "mask_differences": "66",
+      "max_abs_on_common": "0.9285111561158317",
+      "actual_finite": "695",
+      "expected_finite": "629"
+    },
+    {
+      "probe": "FWMA constant length 91",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.1102230246251565e-16",
+      "actual_finite": "21",
+      "expected_finite": "21"
+    },
+    {
+      "probe": "FWMA constant length 1475",
+      "result": "differs",
+      "different_cells": "21",
+      "mask_differences": "21",
+      "max_abs_on_common": "no common finite cells",
+      "actual_finite": "0",
+      "expected_finite": "21"
+    },
+    {
+      "probe": "FWMA constant length 1500",
+      "result": "differs",
+      "different_cells": "21",
+      "mask_differences": "21",
+      "max_abs_on_common": "no common finite cells",
+      "actual_finite": "0",
+      "expected_finite": "21"
+    },
+    {
+      "probe": "hl2 Float32 result dtype",
+      "dtypes": "[Float32]"
+    },
+    {
+      "probe": "hl2 Float32 arithmetic vs same input promoted",
+      "result": "differs",
+      "different_cells": "342",
+      "mask_differences": "0",
+      "max_abs_on_common": "3.814697265625e-06",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "ohlc4 Float32 result dtype",
+      "dtypes": "[Float32]"
+    },
+    {
+      "probe": "ohlc4 Float32 arithmetic vs same input promoted",
+      "result": "differs",
+      "different_cells": "551",
+      "mask_differences": "0",
+      "max_abs_on_common": "9.5367431640625e-06",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "bop Float32 result dtype",
+      "dtypes": "[Float32]"
+    },
+    {
+      "probe": "bop Float32 arithmetic vs same input promoted",
+      "result": "differs",
+      "different_cells": "596",
+      "mask_differences": "0",
+      "max_abs_on_common": "2.9779988697242743e-08",
+      "actual_finite": "700",
+      "expected_finite": "700"
+    },
+    {
+      "probe": "unknown MA silently equals EMA",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "691",
+      "expected_finite": "691"
+    },
+    {
+      "probe": "reversed MACD periods silently swapped",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "2009",
+      "expected_finite": "2009"
+    },
+    {
+      "probe": "EMA adjust silently ignored with TA-Lib",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "5.684341886080802e-14",
+      "actual_finite": "691",
+      "expected_finite": "691"
+    },
+    {
+      "probe": "apo HMA with TA-Lib",
+      "exception": "ValueError",
+      "message": "unsupported TA-Lib moving average: 'hma'"
+    },
+    {
+      "probe": "ppo HMA with TA-Lib",
+      "exception": "ValueError",
+      "message": "unsupported TA-Lib moving average: 'hma'"
+    },
+    {
+      "probe": "PPO native HMA silently equals EMA",
+      "result": "matches",
+      "different_cells": "0",
+      "mask_differences": "0",
+      "max_abs_on_common": "0.0",
+      "actual_finite": "2025",
+      "expected_finite": "2025"
+    },
+    {
+      "probe": "Supertrend isolated ratchet",
+      "result": "differs",
+      "different_cells": "58",
+      "mask_differences": "0",
+      "max_abs_on_common": "5.25969453716408",
+      "actual_finite": "493",
+      "expected_finite": "493"
+    },
+    {
+      "probe": "Supertrend real OHLC direct TA-Lib oracle",
+      "result": "differs",
+      "different_cells": "11",
+      "mask_differences": "0",
+      "max_abs_on_common": "2.6390189616511748",
+      "actual_finite": "693",
+      "expected_finite": "693"
+    },
+    {
+      "probe": "tsignals null gap",
+      "result": "[[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.0], [1.0, 0.0, 0.0, 0.0], [nan, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]"
+    },
+    {
+      "probe": "tsignals NaN gap",
+      "exception": "InvalidOperationError",
+      "message": "conversion from `f64` to `i64` failed in column 'trend' for 1 out of 5 values: [NaN]"
+    },
+    {
+      "probe": "NaN is not a bullish cross",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.0",
+      "actual_finite": "2",
+      "expected_finite": "2"
+    },
+    {
+      "probe": "touch is not a strict bullish cross",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.0",
+      "actual_finite": "2",
+      "expected_finite": "2"
+    },
+    {
+      "probe": "leaving equality is a bullish cross",
+      "result": "differs",
+      "different_cells": "1",
+      "mask_differences": "0",
+      "max_abs_on_common": "1.0",
+      "actual_finite": "2",
+      "expected_finite": "2"
+    },
+    {
+      "probe": "custom loader built-in collision",
+      "overwrites_sma": true
+    },
+    {
+      "probe": "custom loader partial import",
+      "exception": "SystemExit",
+      "code": "1",
+      "first_module_still_bound": true
+    }
+  ],
+  "additional_measurements": {
+    "MASSI_flat_last_value": 25.0,
+    "VFI_finite_count": 439,
+    "VFI_nonzero_finite_count": 0,
+    "NVI_short_actual": [
+      1000.0,
+      1010.0,
+      1020.0,
+      1030.0
+    ],
+    "PVT_short_actual": [
+      null,
+      3000.0,
+      5000.0,
+      6000.0
+    ]
+  }
+}

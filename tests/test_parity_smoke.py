@@ -19,10 +19,10 @@ import warnings
 import numpy as np
 import polars as pl
 import pytest
-
-import polars_ti as ti  # noqa: F401 — registers 'ti'
 from _parity import assert_column, compare_frames
 from parity_exceptions import FIXED_COLS, PARITY_EXCEPTIONS, mode_for
+
+import polars_ti as ti  # noqa: F401 — registers 'ti'
 
 FIXTURES = "tests/fixtures"
 SLICE_ROWS = 1500
@@ -91,7 +91,7 @@ def test_all_catalogued_defects_fixed():
     assert broken == [], f"unexpected broken_todo columns remain: {broken}"
 
 
-@pytest.mark.parametrize("col", FIXED_COLS)
+@pytest.mark.parametrize("col", [column for column in FIXED_COLS if mode_for(column) != "definition"])
 def test_fixed_indicators_parity(report, col):
     """WS2-WS4-repaired columns must match the OLD (talib) golden within float
     tolerance. These were ``broken_todo`` at the start of remediation; they are

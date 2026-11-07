@@ -39,6 +39,9 @@ def hl2(high: IntoExpr, low: IntoExpr, talib: bool = True, offset: int = 0) -> P
         def _compute(s: pl.Series) -> pl.Series:
             from talib import MEDPRICE
 
+            # MEDPRICE's zero lookback is unsafe on an empty Python binding batch.
+            if s.is_empty():
+                return pl.Series([], dtype=pl.Float64)
             data = s.struct.unnest()
             return pl.Series(
                 MEDPRICE(

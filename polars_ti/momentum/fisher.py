@@ -29,7 +29,8 @@ def nb_fisher(hl2_arr: np.ndarray, lowest: np.ndarray, hlr: np.ndarray, length: 
     v = 0.0
     # Loop from i=length to n-1 (matches Pandas: for i in range(length, m))
     for i in range(length, n):
-        position = ((hl2_arr[i] - lowest[i]) / hlr[i]) - 0.5
+        # A flat window historically maps to the lower normalized endpoint.
+        position = -0.5 if hlr[i] == 0.0 else (hl2_arr[i] - lowest[i]) / hlr[i] - 0.5
         v = 0.66 * position + 0.67 * v
         if v < -0.99:
             v = -0.999
@@ -78,9 +79,7 @@ def fisher(
         highest = rolling_extreme(hl2_arr, _length, True)[0]
         lowest = rolling_extreme(hl2_arr, _length, False)[0]
 
-        # High-low range with floor
         hlr = highest - lowest
-        hlr = np.maximum(hlr, 0.001)
 
         result = run_after_prefix(
             (hl2_arr, lowest, hlr),

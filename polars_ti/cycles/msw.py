@@ -13,7 +13,7 @@ from polars_ti.utils._validate import v_expr, v_pos_int
 
 @njit(cache=True)
 def nb_msw(arr: np.ndarray, period: int):
-    """Numba-optimized Mesa Sine Wave — matches Tulip Indicators algorithm."""
+    """Compute rolling-DFT Mesa Sine Wave with continuous nonzero-vector phase."""
     pi = np.pi
     tpi = 2.0 * pi
     size = len(arr)
@@ -39,48 +39,53 @@ def nb_msw(arr: np.ndarray, period: int):
     finite = np.isfinite(arr)
     clean = np.where(finite, arr, 0.0)
     invalid = rolling_sum((~finite).astype(np.float64), period)
-    magnitude = rolling_sum(np.abs(clean), period)
-    maximum = rolling_extreme(np.abs(clean), period, True)[0]
+    spread = rolling_extreme(clean, period, True)[0] - rolling_extreme(clean, period, False)[0]
     state_magnitude = 0.0
-    for i in range(period, size):
-        if i % period == 0 or state_magnitude > maximum[i] * 1e6:
+    flat_run = 0
+    for i in range(size):
+        flat_run = flat_run + 1 if i and clean[i] == clean[i - 1] else 1
+        if i < period:
+            continue
+        if i % period == 0 or state_magnitude > 256 * spread[i]:
             real = imaginary = 0.0
-            state_magnitude = 0.0
+            state_magnitude = spread[i]
             for j in range(period):
-                real += clean[i - j] * cos_arr[j]
-                imaginary += clean[i - j] * sin_arr[j]
-                state_magnitude = max(state_magnitude, abs(clean[i - j]))
+                centered = clean[i - j] - clean[i]
+                real += centered * cos_arr[j]
+                imaginary += centered * sin_arr[j]
         else:
             previous_real = real
-            real = clean[i] - clean[i - period] + rotation_real * real - rotation_imaginary * imaginary
+            change = clean[i] - clean[i - period]
+            real = change + rotation_real * real - rotation_imaginary * imaginary
             imaginary = rotation_imaginary * previous_real + rotation_real * imaginary
-            state_magnitude = max(state_magnitude, abs(clean[i]))
+            state_magnitude = max(state_magnitude, abs(change), spread[i])
         if invalid[i]:
             continue
         rp = real
         ip = imaginary
-        # Preserve phase branch decisions when accumulated roundoff could change
-        # the real-component sign or cross the algorithm's 0.001 threshold.
-        uncertainty = 64 * np.finfo(np.float64).eps * period * max(magnitude[i], period * state_magnitude)
-        if abs(rp) <= uncertainty or abs(abs(rp) - 0.001) <= uncertainty:
+        # Center nonflat windows before a direct rebuild: the DC term is zero
+        # mathematically but its rounded residual can dominate a small cycle.
+        uncertainty = 64 * np.finfo(np.float64).eps * period * period * state_magnitude
+        flat = flat_run >= period
+        if flat or np.hypot(rp, ip) <= uncertainty:
             rp = ip = 0.0
+            baseline = 0.0 if flat else arr[i]
             for j in range(period):
-                rp += arr[i - j] * cos_arr[j]
-                ip += arr[i - j] * sin_arr[j]
-
-        if np.isnan(rp) or np.isnan(ip):
+                centered = arr[i - j] - baseline
+                rp += centered * cos_arr[j]
+                ip += centered * sin_arr[j]
+        if not np.isfinite(rp) or not np.isfinite(ip):
             continue
 
-        if abs(rp) > 0.001:
-            phase = np.arctan(ip / rp)
+        if flat:
+            # Preserve Tulip's historical phase only for exactly constant windows.
+            phase = np.arctan(ip / rp) if abs(rp) > 0.001 else -pi if ip < 0 else pi
+            if rp < 0.0:
+                phase += pi
+        elif rp == 0.0 and ip == 0.0:
+            phase = pi
         else:
-            if ip < 0.0:
-                phase = -(tpi / 2.0)
-            else:
-                phase = tpi / 2.0
-
-        if rp < 0.0:
-            phase += pi
+            phase = np.arctan2(ip, rp)
         phase += pi / 2.0
         if phase < 0.0:
             phase += tpi

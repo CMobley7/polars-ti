@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -31,9 +32,9 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     svs_trail = start_idx - svs_period
 
     # Seed ShadowVeryShort totals for i-2, i-1, i (indices 2, 1, 0)
-    svs_total_2 = float(arr_svs[svs_trail - 2 : start_idx - 2].sum())
-    svs_total_1 = float(arr_svs[svs_trail - 1 : start_idx - 1].sum())
-    svs_total_0 = float(arr_svs[svs_trail:start_idx].sum())
+    svs_total_2 = candle_total(arr_svs[svs_trail - 2 : start_idx - 2])
+    svs_total_1 = candle_total(arr_svs[svs_trail - 1 : start_idx - 1])
+    svs_total_0 = candle_total(arr_svs[svs_trail:start_idx])
     O = ca.open
     H = ca.high
     C = ca.close
@@ -45,15 +46,15 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             # 1st black
             and ca.color[i - 2] == -1
             # very short lower shadow
-            and ca.lower_shadow[i - 2] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_2
+            and ca.lower_shadow[i - 2] < candle_average(CandleSetting.ShadowVeryShort, svs_total_2)
             # 2nd black
             and ca.color[i - 1] == -1
             # very short lower shadow
-            and ca.lower_shadow[i - 1] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_1
+            and ca.lower_shadow[i - 1] < candle_average(CandleSetting.ShadowVeryShort, svs_total_1)
             # 3rd black
             and ca.color[i] == -1
             # very short lower shadow
-            and ca.lower_shadow[i] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_0
+            and ca.lower_shadow[i] < candle_average(CandleSetting.ShadowVeryShort, svs_total_0)
             # 2nd black opens within 1st black's real body
             and O[i - 1] < O[i - 2]
             and O[i - 1] > C[i - 2]

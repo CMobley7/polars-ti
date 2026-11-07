@@ -38,15 +38,10 @@ def nvi(
     if close_expr is None or volume_expr is None:
         return None
 
-    # Pure Polars implementation - no Numba needed!
-    # ROC calculated using pl_roc for code reuse
-    roc_expr = roc(close_expr, length=length, scalar=100.0, talib=False, offset=0)
-
-    # NVI: When volume decreases, add ROC; otherwise add 0
-    # Then cumsum + initial
+    roc_expr = roc(close_expr, length=length, scalar=1.0, talib=False, offset=0)
     vol_decreased = volume_expr.diff() < 0
-    nvi_change = pl.when(vol_decreased).then(roc_expr).otherwise(0.0).fill_null(0.0)
-    nvi_expr = nvi_change.cum_sum() + initial
+    multiplier = pl.when(vol_decreased).then(1.0 + roc_expr).otherwise(1.0).fill_null(1.0)
+    nvi_expr = initial * multiplier.cum_prod()
 
     if offset != 0:
         nvi_expr = nvi_expr.shift(offset)

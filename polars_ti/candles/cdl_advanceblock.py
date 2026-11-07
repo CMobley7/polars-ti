@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -55,20 +56,20 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     body_long_trail = start_idx - body_long_period
 
     # Seed ShadowShort totals [2], [1], [0]
-    ss_total_2 = float(arr_ss[shadow_short_trail - 2 : start_idx - 2].sum())
-    ss_total_1 = float(arr_ss[shadow_short_trail - 1 : start_idx - 1].sum())
-    ss_total_0 = float(arr_ss[shadow_short_trail:start_idx].sum())
+    ss_total_2 = candle_total(arr_ss[shadow_short_trail - 2 : start_idx - 2])
+    ss_total_1 = candle_total(arr_ss[shadow_short_trail - 1 : start_idx - 1])
+    ss_total_0 = candle_total(arr_ss[shadow_short_trail:start_idx])
     # Seed ShadowLong totals [1], [0]
-    sl_total_1 = float(arr_sl[shadow_long_trail - 1 : start_idx - 1].sum())
-    sl_total_0 = float(arr_sl[shadow_long_trail:start_idx].sum())
+    sl_total_1 = candle_total(arr_sl[shadow_long_trail - 1 : start_idx - 1])
+    sl_total_0 = candle_total(arr_sl[shadow_long_trail:start_idx])
     # Seed Near totals [2], [1]
-    near_total_2 = float(arr_nr[near_trail - 2 : start_idx - 2].sum())
-    near_total_1 = float(arr_nr[near_trail - 1 : start_idx - 1].sum())
+    near_total_2 = candle_total(arr_nr[near_trail - 2 : start_idx - 2])
+    near_total_1 = candle_total(arr_nr[near_trail - 1 : start_idx - 1])
     # Seed Far totals [2], [1]
-    far_total_2 = float(arr_fr[far_trail - 2 : start_idx - 2].sum())
-    far_total_1 = float(arr_fr[far_trail - 1 : start_idx - 1].sum())
+    far_total_2 = candle_total(arr_fr[far_trail - 2 : start_idx - 2])
+    far_total_1 = candle_total(arr_fr[far_trail - 1 : start_idx - 1])
     # Seed BodyLong total (applied to i-2)
-    body_long_total = float(arr_bl[body_long_trail - 2 : start_idx - 2].sum())
+    body_long_total = candle_total(arr_bl[body_long_trail - 2 : start_idx - 2])
     O = ca.open
     C = ca.close
 
@@ -85,39 +86,39 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             and C[i - 1] > C[i - 2]
             # 2nd opens within/near 1st real body
             and O[i - 1] > O[i - 2]
-            and O[i - 1] <= C[i - 2] + AVG_FACTOR[CandleSetting.Near] * near_total_2
+            and O[i - 1] <= C[i - 2] + candle_average(CandleSetting.Near, near_total_2)
             # 3rd opens within/near 2nd real body
             and O[i] > O[i - 1]
-            and O[i] <= C[i - 1] + AVG_FACTOR[CandleSetting.Near] * near_total_1
+            and O[i] <= C[i - 1] + candle_average(CandleSetting.Near, near_total_1)
             # 1st: long real body
-            and ca.real_body[i - 2] > AVG_FACTOR[CandleSetting.BodyLong] * body_long_total
+            and ca.real_body[i - 2] > candle_average(CandleSetting.BodyLong, body_long_total)
             # 1st: short upper shadow
-            and ca.upper_shadow[i - 2] < AVG_FACTOR[CandleSetting.ShadowShort] * ss_total_2
+            and ca.upper_shadow[i - 2] < candle_average(CandleSetting.ShadowShort, ss_total_2)
             # Signs of weakening (any of 4 sub-conditions)
             and (
                 # Sub-condition 1: 2nd far smaller than 1st AND
                 # 3rd not longer than 2nd
                 (
-                    ca.real_body[i - 1] < ca.real_body[i - 2] - AVG_FACTOR[CandleSetting.Far] * far_total_2
-                    and ca.real_body[i] < ca.real_body[i - 1] + AVG_FACTOR[CandleSetting.Near] * near_total_1
+                    ca.real_body[i - 1] < ca.real_body[i - 2] - candle_average(CandleSetting.Far, far_total_2)
+                    and ca.real_body[i] < ca.real_body[i - 1] + candle_average(CandleSetting.Near, near_total_1)
                 )
                 # Sub-condition 2: 3rd far smaller than 2nd
-                or (ca.real_body[i] < ca.real_body[i - 1] - AVG_FACTOR[CandleSetting.Far] * far_total_1)
+                or (ca.real_body[i] < ca.real_body[i - 1] - candle_average(CandleSetting.Far, far_total_1))
                 # Sub-condition 3: progressively smaller bodies AND
                 # (3rd or 2nd has non-short upper shadow)
                 or (
                     ca.real_body[i] < ca.real_body[i - 1]
                     and ca.real_body[i - 1] < ca.real_body[i - 2]
                     and (
-                        ca.upper_shadow[i] > AVG_FACTOR[CandleSetting.ShadowShort] * ss_total_0
-                        or ca.upper_shadow[i - 1] > AVG_FACTOR[CandleSetting.ShadowShort] * ss_total_1
+                        ca.upper_shadow[i] > candle_average(CandleSetting.ShadowShort, ss_total_0)
+                        or ca.upper_shadow[i - 1] > candle_average(CandleSetting.ShadowShort, ss_total_1)
                     )
                 )
                 # Sub-condition 4: 3rd smaller than 2nd AND
                 # 3rd has long upper shadow
                 or (
                     ca.real_body[i] < ca.real_body[i - 1]
-                    and ca.upper_shadow[i] > AVG_FACTOR[CandleSetting.ShadowLong] * arr_sl[i]
+                    and ca.upper_shadow[i] > candle_average(CandleSetting.ShadowLong, arr_sl[i])
                 )
             )
         ):

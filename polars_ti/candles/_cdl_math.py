@@ -19,10 +19,11 @@ from typing import Any, Callable
 
 import numpy as np
 import polars as pl
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
 from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._validate import v_expr
 
 # ---------------------------------------------------------------------------
 # Enums (mirror TA-Lib ta_defs.h)
@@ -75,12 +76,35 @@ CANDLE_DEFAULTS = {
 
 AVG_PERIOD = {s: CANDLE_DEFAULTS[s][1] for s in CandleSetting}
 
-AVG_FACTOR: dict[CandleSetting, float] = {}
-for _s in CandleSetting:
-    _rt, _ap, _f = CANDLE_DEFAULTS[_s]
-    _d = 2.0 if _rt == RangeType.Shadows else 1.0
-    AVG_FACTOR[_s] = _f / (_ap * _d) if _ap != 0 else _f / _d
-del _s, _rt, _ap, _f, _d
+
+def candle_average(setting: CandleSetting, period_total: float) -> float:
+    """Apply the C candle factor, average and shadow divisor in their exact order.
+
+    Args:
+        setting: Candle averaging rule.
+        period_total: Prior-window total, or current range for a zero-period rule.
+
+    Returns:
+        The threshold in the same arithmetic order as TA_CANDLEAVERAGE.
+    """
+    range_type, period, factor = CANDLE_DEFAULTS[setting]
+    average = period_total / period if period else period_total
+    return factor * average / (2.0 if range_type == RangeType.Shadows else 1.0)
+
+
+def candle_total(ranges: NDArray[np.float64]) -> float:
+    """Seed a rolling candle total by sequential C-order addition.
+
+    Args:
+        ranges: Candle ranges in chronological order.
+
+    Returns:
+        Their sum, with the same rounding at each addition as TA-Lib.
+    """
+    total = 0.0
+    for value in ranges:
+        total += float(value)
+    return total
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +172,8 @@ class CandleArrays:
         """Exact replica of TA-Lib's TA_CANDLEAVERAGE macro."""
         ap = AVG_PERIOD[setting]
         if ap != 0:
-            return AVG_FACTOR[setting] * period_total
-        return AVG_FACTOR[setting] * self._ranges[setting][i]
+            return candle_average(setting, period_total)
+        return candle_average(setting, self._ranges[setting][i])
 
     # -- TA-Lib macro: TA_REALBODYGAPUP --
     def real_body_gap_up(self, i2: int, i1: int) -> bool:

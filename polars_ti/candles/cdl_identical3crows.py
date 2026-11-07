@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -35,12 +36,12 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     equal_trail = start_idx - equal_period
 
     # Seed ShadowVeryShort totals for i-2, i-1, i (indices 2, 1, 0)
-    svs_total_2 = float(arr_svs[svs_trail - 2 : start_idx - 2].sum())
-    svs_total_1 = float(arr_svs[svs_trail - 1 : start_idx - 1].sum())
-    svs_total_0 = float(arr_svs[svs_trail:start_idx].sum())
+    svs_total_2 = candle_total(arr_svs[svs_trail - 2 : start_idx - 2])
+    svs_total_1 = candle_total(arr_svs[svs_trail - 1 : start_idx - 1])
+    svs_total_0 = candle_total(arr_svs[svs_trail:start_idx])
     # Seed Equal totals for i-2, i-1 (indices 2, 1)
-    equal_total_2 = float(arr_eq[equal_trail - 2 : start_idx - 2].sum())
-    equal_total_1 = float(arr_eq[equal_trail - 1 : start_idx - 1].sum())
+    equal_total_2 = candle_total(arr_eq[equal_trail - 2 : start_idx - 2])
+    equal_total_1 = candle_total(arr_eq[equal_trail - 1 : start_idx - 1])
     O = ca.open
     C = ca.close
 
@@ -49,24 +50,24 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             # 1st black
             ca.color[i - 2] == -1
             # very short lower shadow
-            and ca.lower_shadow[i - 2] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_2
+            and ca.lower_shadow[i - 2] < candle_average(CandleSetting.ShadowVeryShort, svs_total_2)
             # 2nd black
             and ca.color[i - 1] == -1
             # very short lower shadow
-            and ca.lower_shadow[i - 1] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_1
+            and ca.lower_shadow[i - 1] < candle_average(CandleSetting.ShadowVeryShort, svs_total_1)
             # 3rd black
             and ca.color[i] == -1
             # very short lower shadow
-            and ca.lower_shadow[i] < AVG_FACTOR[CandleSetting.ShadowVeryShort] * svs_total_0
+            and ca.lower_shadow[i] < candle_average(CandleSetting.ShadowVeryShort, svs_total_0)
             # Three declining closes
             and C[i - 2] > C[i - 1]
             and C[i - 1] > C[i]
             # 2nd opens very close to 1st close
-            and O[i - 1] <= C[i - 2] + AVG_FACTOR[CandleSetting.Equal] * equal_total_2
-            and O[i - 1] >= C[i - 2] - AVG_FACTOR[CandleSetting.Equal] * equal_total_2
+            and O[i - 1] <= C[i - 2] + candle_average(CandleSetting.Equal, equal_total_2)
+            and O[i - 1] >= C[i - 2] - candle_average(CandleSetting.Equal, equal_total_2)
             # 3rd opens very close to 2nd close
-            and O[i] <= C[i - 1] + AVG_FACTOR[CandleSetting.Equal] * equal_total_1
-            and O[i] >= C[i - 1] - AVG_FACTOR[CandleSetting.Equal] * equal_total_1
+            and O[i] <= C[i - 1] + candle_average(CandleSetting.Equal, equal_total_1)
+            and O[i] >= C[i - 1] - candle_average(CandleSetting.Equal, equal_total_1)
         ):
             out[i] = -100
 

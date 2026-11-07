@@ -27,7 +27,7 @@ def kst(
 
     Formula:
         ROCMA1 = SMA(ROC(close, roc1), sma1)
-        KST = 100 * (ROCMA1 + 2*ROCMA2 + 3*ROCMA3 + 4*ROCMA4)
+        KST = (ROCMA1 + 2*ROCMA2 + 3*ROCMA3 + 4*ROCMA4)
         KST_Signal = SMA(KST, signal)
 
     Args:
@@ -49,7 +49,7 @@ def kst(
     rocma3 = roc(close_expr, length=roc3).rolling_mean(window_size=sma3)
     rocma4 = roc(close_expr, length=roc4).rolling_mean(window_size=sma4)
 
-    kst_expr = 100.0 * (rocma1 + 2 * rocma2 + 3 * rocma3 + 4 * rocma4)
+    kst_expr = rocma1 + 2 * rocma2 + 3 * rocma3 + 4 * rocma4
     kst_signal_expr = kst_expr.rolling_mean(window_size=signal)
 
     if offset != 0:

@@ -10,10 +10,11 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.candles._cdl_math import (
-    AVG_FACTOR,
     CandleArrays,
     CandleSetting,
+    candle_average,
     candle_avg_period,
+    candle_total,
     run_pattern,
 )
 
@@ -31,8 +32,8 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
     near_trail = start_idx - near_period
 
     # Seed Near totals for i-3 and i-2 (indices 3, 2)
-    near_total_3 = float(arr_nr[near_trail - 3 : start_idx - 3].sum())
-    near_total_2 = float(arr_nr[near_trail - 2 : start_idx - 2].sum())
+    near_total_3 = candle_total(arr_nr[near_trail - 3 : start_idx - 3])
+    near_total_2 = candle_total(arr_nr[near_trail - 2 : start_idx - 2])
     O = ca.open
     C = ca.close
 
@@ -44,11 +45,11 @@ def _detect(ca: CandleArrays, out: np.ndarray, **kwargs: Any) -> None:
             # 4th opposite color
             and ca.color[i] == -ca.color[i - 1]
             # 2nd opens within/near 1st real body
-            and O[i - 2] >= min(O[i - 3], C[i - 3]) - AVG_FACTOR[CandleSetting.Near] * near_total_3
-            and O[i - 2] <= max(O[i - 3], C[i - 3]) + AVG_FACTOR[CandleSetting.Near] * near_total_3
+            and O[i - 2] >= min(O[i - 3], C[i - 3]) - candle_average(CandleSetting.Near, near_total_3)
+            and O[i - 2] <= max(O[i - 3], C[i - 3]) + candle_average(CandleSetting.Near, near_total_3)
             # 3rd opens within/near 2nd real body
-            and O[i - 1] >= min(O[i - 2], C[i - 2]) - AVG_FACTOR[CandleSetting.Near] * near_total_2
-            and O[i - 1] <= max(O[i - 2], C[i - 2]) + AVG_FACTOR[CandleSetting.Near] * near_total_2
+            and O[i - 1] >= min(O[i - 2], C[i - 2]) - candle_average(CandleSetting.Near, near_total_2)
+            and O[i - 1] <= max(O[i - 2], C[i - 2]) + candle_average(CandleSetting.Near, near_total_2)
             and (
                 (
                     # If three white

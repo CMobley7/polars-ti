@@ -4,12 +4,52 @@
 # =============================================================================
 import numpy as np
 import polars as pl
+from numba import njit
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.maps import Imports
 from polars_ti.utils import v_talib
 from polars_ti.utils._candles import high_low_range, real_body
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._validate import v_expr, v_pos_int
+
+
+@njit(cache=True)
+def _doji_native(
+    opening: NDArray[np.float64],
+    highs: NDArray[np.float64],
+    lows: NDArray[np.float64],
+    closing: NDArray[np.float64],
+    start: int,
+    length: int,
+    factor: float,
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Classify using C's sequential seed and exact signed-range thresholds."""
+    size = len(closing)
+    hits = np.zeros(size, dtype=np.bool_)
+    known = np.zeros(size, dtype=np.bool_)
+    ranges = highs - lows
+    finite = np.isfinite(ranges)
+    clean = np.where(finite, ranges, 0.0)
+    total = 0.0
+    invalid = 0
+    for index in range(start, min(start + length, size)):
+        total += clean[index]
+        invalid += int(not finite[index])
+    for index in range(start + length, size):
+        valid = (
+            np.isfinite(opening[index])
+            and np.isfinite(highs[index])
+            and np.isfinite(lows[index])
+            and np.isfinite(closing[index])
+        )
+        known[index] = invalid == 0
+        threshold = factor * (total / length)
+        hits[index] = valid and known[index] and abs(closing[index] - opening[index]) <= threshold
+        total += clean[index] - clean[index - length]
+        invalid += int(not finite[index]) - int(not finite[index - length])
+    return hits, known
 
 
 def cdl_doji(
@@ -48,8 +88,7 @@ def cdl_doji(
             ignored (they still name the output column for consistency). The
             native default is pinned to equal ``talib.CDLDOJI`` on the shared
             (post-warmup) region, so the default output is unchanged apart from
-            TA-Lib emitting 0 during its lookback where the native path emits
-            null.
+            a nullable native warmup when asint=False.
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -97,33 +136,20 @@ def cdl_doji(
 
         return doji.alias(_alias)
 
-    # Calculate real body (absolute difference between close and open)
-    body = (close_expr - open_expr).abs()
+    length = v_pos_int(length, "length")
 
-    # Calculate high-low range
-    hl_range = (high_expr - low_expr).abs()
+    def compute_native(struct: pl.Series) -> pl.Series:
+        data = struct.struct.unnest()
+        opening, highs, lows, closing = (data[name].to_numpy().astype(np.float64) for name in ("_o", "_h", "_l", "_c"))
+        start = first_finite_index((opening, highs, lows, closing))
+        hits, known = _doji_native(opening, highs, lows, closing, start, length, 0.01 * factor)
+        if asint:
+            return pl.Series(np.where(hits, scalar, 0.0).astype(np.int64))
+        return pl.Series(hits).set(pl.Series(~known), None)
 
-    # Calculate average high-low range over the *previous* bars. The average is
-    # shifted by one bar (classic fork commit 9258bf6) so the current body is
-    # measured against yesterday's average range, not today's (avoids look-ahead
-    # and matches TA-Lib's CDLDOJI).
-    hl_range_avg = hl_range.rolling_mean(window_size=length, min_samples=length).shift(1)
-
-    # Range history before the first jointly valid candle is not warmup data.
-    valid_ohlc = open_expr.is_finite() & high_expr.is_finite() & low_expr.is_finite() & close_expr.is_finite()
-    started = valid_ohlc.fill_null(False).cum_max()
-    ready = started.cast(pl.Int64).cum_sum() > length
-    hl_range_avg = pl.when(ready).then(hl_range_avg).otherwise(None)
-
-    # Doji: body <= 0.01 * factor * average HL range. The comparison is "<=" so
-    # zero-body bars count as doji (matches TA-Lib).
-    threshold = 0.01 * factor * hl_range_avg
-
-    is_doji = body.is_finite() & threshold.is_finite() & (body <= threshold)
-    if asint:
-        doji = pl.when(is_doji).then(scalar).otherwise(0.0).cast(pl.Int64)
-    else:
-        doji = is_doji
+    doji = pl.struct(
+        open_expr.alias("_o"), high_expr.alias("_h"), low_expr.alias("_l"), close_expr.alias("_c")
+    ).map_batches(compute_native, return_dtype=pl.Int64 if asint else pl.Boolean)
 
     # Apply offset
     if offset != 0:

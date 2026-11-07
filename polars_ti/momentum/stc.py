@@ -9,12 +9,13 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._prefix import FloatArray
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
 
 @njit(cache=True)
-def nb_schaff_tc(xmacd: np.ndarray, tclength: int, factor: float):
+def nb_schaff_tc(xmacd: FloatArray, tclength: int, factor: float) -> tuple[FloatArray, FloatArray]:
     """Numba-accelerated Schaff Trend Cycle calculation.
 
     Args:
@@ -25,49 +26,27 @@ def nb_schaff_tc(xmacd: np.ndarray, tclength: int, factor: float):
     Returns:
         tuple: (pff, pf) arrays
     """
-    m = len(xmacd)
-    stoch1 = np.zeros(m, dtype=np.float64)
-    pf = np.zeros(m, dtype=np.float64)
-    stoch2 = np.zeros(m, dtype=np.float64)
-    pff = np.zeros(m, dtype=np.float64)
+    first = _stochastic_smooth(xmacd, tclength, factor)
+    return _stochastic_smooth(first, tclength, factor), first
 
-    lowest_macd = rolling_extreme(xmacd, tclength, False, 1)[0]
-    highest_macd = rolling_extreme(xmacd, tclength, True, 1)[0]
-    for i in range(1, m):
-        lowest_xmacd = lowest_macd[i]
-        highest_xmacd = highest_macd[i]
-        xmacd_range = highest_xmacd - lowest_xmacd
-        if xmacd_range == 0.0:
-            xmacd_range = 1.0
 
-        # %Fast K of MACD
-        if lowest_xmacd > 0.0:
-            stoch1[i] = 100.0 * (xmacd[i] - lowest_xmacd) / xmacd_range
-        else:
-            stoch1[i] = stoch1[i - 1]
-
-        # Smoothed % Fast D of MACD
-        pf[i] = pf[i - 1] + factor * (stoch1[i] - pf[i - 1])
-
-    lowest_smooth = rolling_extreme(pf, tclength, False, 1)[0]
-    highest_smooth = rolling_extreme(pf, tclength, True, 1)[0]
-    for i in range(1, m):
-        lowest_pf = lowest_smooth[i]
-        highest_pf = highest_smooth[i]
-        pf_range = highest_pf - lowest_pf
-        if pf_range == 0.0:
-            pf_range = 1.0
-
-        # % of Fast K of PF
-        if pf_range > 0.0:
-            stoch2[i] = 100.0 * (pf[i] - lowest_pf) / pf_range
-        else:
-            stoch2[i] = stoch2[i - 1]
-
-        # Final smoothed value
-        pff[i] = pff[i - 1] + factor * (stoch2[i] - pff[i - 1])
-
-    return pff, pf
+@njit(cache=True)
+def _stochastic_smooth(source: FloatArray, length: int, factor: float) -> FloatArray:
+    """Smooth complete-window stochastic fractions, holding through flat ranges."""
+    result = np.full(len(source), np.nan)
+    lowest = rolling_extreme(source, length, False, length)[0]
+    highest = rolling_extreme(source, length, True, length)[0]
+    fraction = 0.0
+    previous = np.nan
+    for index in range(len(source)):
+        span = highest[index] - lowest[index]
+        if not np.isfinite(span) or not np.isfinite(source[index]):
+            continue
+        if span > 0.0:
+            fraction = 100.0 * (source[index] - lowest[index]) / span
+        previous = fraction if np.isnan(previous) else previous + factor * (fraction - previous)
+        result[index] = previous
+    return result
 
 
 def stc(
@@ -109,22 +88,18 @@ def stc(
     if slow < fast:
         fast, slow = slow, fast
 
-    _length = max(tclength, fast, slow)
     _props = f"_{tclength}_{fast}_{slow}_{factor}"
 
     # Calculate MACD (fast EMA - slow EMA)
     fast_ema = ema(close_expr, length=fast)
     slow_ema = ema(close_expr, length=slow)
-    xmacd = fast_ema - slow_ema
+    ready = close_expr.is_finite().fill_null(False).cast(pl.Int64).cum_sum() >= slow
+    xmacd = pl.when(ready).then(fast_ema - slow_ema).otherwise(None)
 
     def compute_stc(s: pl.Series) -> pl.Series:
         """Compute STC using Numba kernel."""
         macd_arr = s.to_numpy().astype(np.float64)
         pff, pf = nb_schaff_tc(macd_arr, tclength, factor)
-
-        # Set warmup period to NaN
-        pff[: _length - 1] = np.nan
-        pf[: _length - 1] = np.nan
 
         if offset != 0:
             pff = np.roll(pff, offset)

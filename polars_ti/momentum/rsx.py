@@ -2,12 +2,13 @@
 # =============================================================================
 # Polars RSX Implementation (Numba @njit kernel)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._validate import v_expr
 
 
@@ -126,7 +127,7 @@ def rsx(
 
     def compute_rsx(s: pl.Series) -> pl.Series:
         arr = s.to_numpy().astype(np.float64)
-        result = _rsx_numba(arr, _length)
+        result = run_after_prefix((arr,), lambda arrays: (_rsx_numba(arrays[0], _length),))[0]
         return pl.Series(result)
 
     rsx_expr = close_expr.map_batches(compute_rsx, return_dtype=pl.Float64)
