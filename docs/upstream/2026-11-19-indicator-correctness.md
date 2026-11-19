@@ -1,0 +1,203 @@
+# November 2026 indicator correctness and migration
+
+The November 7 note records the earlier upstream audit and its compatibility
+decisions. This pass corrects integer price arithmetic, observation flags,
+parameter-dependent names and opt-in adjusted EMA. Historical parity fixtures
+still describe the releases from which they were captured.
+[November 7 confirmed fixes](2026-11-07-confirmed-fixes.md)
+
+## Integer price arithmetic
+
+The affected operations widen signed and unsigned 8–64-bit prices before
+adding, subtracting, taking a magnitude or applying a small integer weight.
+This includes expressions that mix signed and unsigned types and the integral
+portion of mixed integer and floating formulas. Rolling extrema and price
+ordering use the original integer values. Native Float32 and Float64 arithmetic
+keeps its existing precision on floating inputs. Native MOM now returns a real
+difference for any integer dtype. Other corrected outputs keep their established
+real types. Supported native Decimal calls retain their existing arithmetic and
+schema, including differences in the historical price averages' divisor types.
+
+| Reproduced input and output | Previous | Corrected |
+| --- | ---: | ---: |
+| Int8 HL2 and MEDPRICE with high and low both 100 | −28 | 100 |
+| Int8 HLC3 and TYPPRICE with all three prices 100 | 14.6667 | 100 |
+| Int8 OHLC4, AVGPRICE and WCP with all prices 100 | −28 | 100 |
+| UInt8 BOP with open/high 255 and low/close 0 | +1/255 | −1 |
+| Int8 MOM(1) and SLOPE(1) when close goes from 127 to −128 | +1 | −255 |
+| Int8 true range with high 127, low −128 and previous close in range | 1 | 255 |
+| Int8 MARKETFI on the same range with unit volume | −1 | 255 |
+| Mixed Int64/UInt64 HL2 with prices −2⁶³ and 2⁶³+1 | 0 | 0.5 |
+| Mixed Int64/UInt64 HLC3 with close −1 added to those prices | −1/3 | 0 |
+| UInt64 MOM on a one-unit decline above 2⁶³ | wrap or rounded zero | −1 |
+| LazyBear Squeeze on Int8 high [63, 66, 67, 68], low [61, 60, 61, 62], close [62, 64, 66, 66], length 2 | 64.75 | 0.75 |
+
+The direct scope is HL2, MEDPRICE, HLC3, TYPPRICE, OHLC4, AVGPRICE, MIDPOINT,
+MIDPRICE and WCP. It also includes MOM, SLOPE, true range, BOP, MARKETFI,
+high-minus-low KC and LazyBear's rolling midpoint. VFI and EMV use the
+corrected native typical price and midpoint. AD, CMF, PDIST, ACCBANDS,
+Vortex, RWI, RVGI, MASSI and CVI widen their relevant price terms before the
+existing accumulation or smoothing. The expression helpers `non_zero_range`,
+`high_low_range` and `real_body` widen their differences and keep the per-bar
+epsilon for an exactly flat bar.
+
+Native ATR, NATR, CHOP, Supertrend and KC inherit corrected true range directly
+or through ATR. AO, EOM and Supertrend inherit the midpoint. TTM uses the
+midpoint on its floating path and exact ordering on its integral path. CCI,
+VWAP, KVO and Aberration inherit the typical price. BRAR and EOM also use the
+corrected expression range helper, and native ADOSC inherits AD. On the
+six-bar repeating audit corpus, native ATR(3) at index 3 changes from 86 to
+116 and native VWAP at index 1 changes from −1/3 to 42⅓. Native Ichimoku's
+MIDPRICE calls also inherit the correction. Its ITS at index 8 on the separate
+high-positive Int8 corpus changes from −15.5 to 112.5 while its delayed close
+keeps the source dtype. The midpoint MA in the dispatcher gives 122.5 in
+place of −5.5 on the three-bar Int8 test.
+
+The exact guarantee ends at 64-bit source prices. On the native route,
+Int128 and UInt128 operands retain their original arithmetic and possible
+overflow. For those types, MOM
+still converts the result to its real output type after subtraction. Exact TTM
+ordering covers only the supported 8–64-bit integer types. All-null columns
+with no declared price dtype retain the Polars expression's historical Null
+planning behavior. Use a concrete input dtype when the collected schema matters.
+
+### TA-Lib paths and gaps
+
+When TA-Lib is requested, the affected price operations with an eligible
+Int64 or UInt64 term select their exact route from the declared source dtype,
+even for small values. Polars usually infers Int64 for a Python integer
+column. The corrected route returns the established accelerated Float64
+output and preserves the backend's warmup and gaps. Small last-bit
+differences can result from changing where rounding occurs. Narrower integer
+and floating inputs use the corresponding normal C route when the function's
+options permit it. WCP and MIDPRICE accept integer and Float32 inputs on that
+route and declare Float64 for eager and lazy execution. Their C offset pads
+with NaN, while their native offset pads with null.
+
+Native true range requires a valid previous close. The accelerated route
+still falls back to high minus low when the previous close is missing after
+startup. The observation flags described below separately reject those rows.
+The TA-Lib variants of AD and ACCBANDS keep their own accumulation, gap and
+flat-price conventions when their price terms use exact arithmetic.
+
+### Scope of the catalog check
+
+A reproducible AllStudy comparison uses 300 rows of a repeated six-bar Int8
+OHLC corpus with Int64 unit volume, then changes only OHLC to Float64. Each
+configuration has the same 288 ordered indicator columns and 418 ordered
+scalar/struct fields on both inputs. Seven indicators require other inputs or
+specifications on this corpus. The jointly finite residual identities are
+closed over the following counts. The comparison is specific to this corpus
+and the indicated routing.
+
+| Study routing | Previously differing outers including masks | Remaining finite outers / fields | Availability-only outers |
+| --- | ---: | ---: | ---: |
+| No TA-Lib installed | 85 | 37 / 48 | 2 |
+| TA-Lib installed, default Study | 78 | 36 / 46 | 2 |
+| TA-Lib installed, explicit `talib=True` | 42 | 25 / 35 | 2 |
+
+CHOP and AlphaTrend inherit corrected ATR terms and still have discrepancies
+from their independent rolling-extrema subtraction and RSI delta respectively.
+CHOP and the TSV ratio have NaN-mask differences on 286 and 273 rows
+respectively. The scalar/struct null bitmaps agree within each routing. The
+delayed Ichimoku close, Donchian extrema, Drawdown, Thermo, SMC imbalance
+fields, PVOL and TSV retain nine input-dependent schema pairs. HalfTrend's
+numeric ATR fields now agree and its string direction field continues to
+agree. Native OBV retains Int64 on the finite unit-volume corpus and
+explicitly accelerated OBV returns Float64.
+
+The same sweep reproduced independent differences in ZLMA, QStick, ROC and
+ROCP and their callers, IMI, ER, WILLR, UO, PSL, Drawdown, Thermo, RSI and its
+callers, PVR, OBV and its derived fields, EFI, increasing and decreasing,
+inverse Fisher, RMI, TSI and SMI, SMC, Ulcer Index, VHF, and TSV. These have
+separate formula, ordering, accumulation, or schema decisions. The legacy
+Series range helper keeps its batch-wide epsilon rule. Native Doji, HA and
+pivots already convert prices before their own arithmetic. Volume products
+and sign-only updates are separate source leads where they lack a reproduced
+case on the checked corpus.
+
+## Nullable observations
+
+TTM Trend returns an Int32 scalar. A complete current-inclusive high/low
+window and a finite current close produce +1 strictly above the average or
+−1 on equality or below. Warmup, unavailable observations and shifted
+padding are null. A missing earlier close does not interrupt the high/low
+window. Previously unavailable bars could report −1 in TTM or NO in Squeeze.
+With length 2, the example
+`high=[10,10,14,14,14,NaN,14,14]`,
+`low=[10,10,14,14,14,14,14,14]`,
+`close=[10,10,11,NaN,null,18,18,18]` yields
+`[null,-1,-1,null,null,null,null,1]`.
+
+Squeeze and Squeeze Pro flags have nullable Int64 output when `asint=True`
+and nullable Boolean output otherwise. A flag becomes available after the
+required close and range seed windows and is known only on a valid current
+bar with finite bounds. With true range it also requires the previous close.
+Squeeze Pro grades each ON flag against its corresponding channel. OFF and NO
+use the wide channel. Equality and straddling count as NO on a known row.
+The outer names and ordered fields remain stable. Momentum is Float64 with
+NaN warmup and NaN offset padding. It can be unavailable on a known flag row.
+
+The masks below use twelve bars with high 11, low 9 and close 10 and BB and KC
+lengths 3. Each 1 represents an observed ON row and each 0 represents null.
+A gap can leave a C band unavailable for the rest of the input. For a seeded
+native EMA, a carried finite band can classify as soon as the current bar
+meets the observation rules.
+
+| Range and missing input | Native SMA | Native EMA | TA-Lib installed |
+| --- | --- | --- | --- |
+| High/low, clean | 001111111111 | 001111111111 | 001111111111 |
+| True range, clean | 000111111111 | 000111111111 | 000111111111 |
+| Either range, high missing at 2 | 000001111111 | 000001111111 | 000000000000 |
+| High/low, high missing at 7 | 001111100011 | 001111101111 | 001111100000 |
+| True range, high missing at 7 | 000111100011 | 000111101111 | 000111100000 |
+| Either range, high missing at 2 and 7 | 000001100011 | 000001101111 | 000000000000 |
+| True range, close missing at 7 | 000111100001 | 000111100011 | 000111100000 |
+
+## Parameter-dependent names
+
+| Configuration | Previous name | Current name |
+| --- | --- | --- |
+| Z-score length 30, std=1 | `ZS_30` | `ZS_30` |
+| Z-score std=2 or 2.0 | `ZS_30` | `ZS_30_std2` |
+| Z-score std=2.0000001 or 2.0000002 | `ZS_30` | `ZS_30_std2.0000001` or `ZS_30_std2.0000002` |
+| Default centered DPO length 20 | `DPO_20` | `DPO_20` |
+| DPO with `centered=False` or `lookahead=False` | `DPO_20` | `DPO_20_centered0` |
+| Recursive EMA length 10, either seed | `EMA_10` | `EMA_10` |
+| Adjusted EMA length 10, SMA seed | `EMA_10` | `EMA_10_adjust1` |
+| Adjusted EMA length 10, first-price seed | `EMA_10` | `EMA_10_adjust1_presma0` |
+
+Z-score uses shortest round-trip float text so distinct accepted binary64
+multipliers retain their distinct names. pandas-ta-classic's six-digit
+formatter can assign both nearby multipliers `ZS_30_std2`. Its DPO token for
+causal output agrees with the local name. Centered and causal DPO can coexist
+in the same select or study. To keep one legacy causal name, use
+`ti.dpo("close", lookahead=False).alias("DPO_20")` or pass
+`col_names="DPO_20"` to the DataFrame accessor or Study entry. Recursive EMA
+keeps the existing name for both seed settings.
+
+## Adjusted EMA
+
+`ema(..., adjust=True)` now normalizes geometric weights on a Float64 series
+of finite observations. It uses Polars for either TA-Lib request. With
+`presma=False` the first finite price is the first observation. With
+`presma=True` the first full consecutive window forms one SMA observation,
+and earlier prices are withheld. With length 3, `[1,2,4,8]` gives
+`[1,5/3,3,17/3]` for the first-price seed or
+`[NaN,NaN,7/3,55/9]` for the SMA seed. Previously the flag produced the
+recursive result. At length one, every finite row returns its price exactly.
+
+Ordinary adjusted EMA uses Polars weighting. Exceptional magnitudes and
+cancellation can trigger a bounded replay from the seed, preserving earlier
+outputs. A complete SMA seed retains the mean of the actual binary64 prices
+for that replay, including residual values below the rounded seed.
+
+Null, NaN and either infinity count as missing. After the seed, a missing bar
+carries the last computed EMA and contributes no weight. Inserting a gap
+between 4 and 8 in the example leaves the final value unchanged and repeats
+the value at 4 on the gap. A series too short for an SMA seed, or with no
+complete seed window, yields NaN in all numeric cells. An offset adds null
+padding after the calculation. pandas-ta-classic uses absolute row positions
+with pandas EWM, masks missing outputs, and allows missing values inside its
+first SMA seed. Its gap-free weighting agrees with the local formula.
+[Pinned classic EMA source](https://github.com/xgboosted/pandas-ta-classic/blob/ee71ae7b044d54ef0e628d82192dfd3c00e4ccc3/pandas_ta_classic/overlap/ema.py)

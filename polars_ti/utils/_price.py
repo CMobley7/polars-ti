@@ -1,0 +1,225 @@
+"""Pre-operation widening for price arithmetic in native and batched expressions."""
+
+from collections.abc import Callable
+from numbers import Integral
+
+import numpy as np
+import polars as pl
+import polars.selectors as cs
+from numpy.typing import NDArray
+
+_EXCLUDED_INTEGERS = cs.by_dtype(pl.Int128, pl.UInt128)
+_SUPPORTED_INTEGERS = cs.integer() - _EXCLUDED_INTEGERS
+_WIDE_INTEGERS = (pl.Int64, pl.UInt64)
+_NAN = float("nan")
+_C_DEFAULT_PERIOD = -(2**31)
+
+
+def integral_prices(*prices: pl.Expr) -> pl.Expr:
+    """Match the original expression dtypes eligible for signed Int128 arithmetic."""
+    return pl.all_horizontal(pl.dtype_of(price).matches(_SUPPORTED_INTEGERS) for price in prices)
+
+
+def wide_price(price: pl.Expr) -> pl.Expr:
+    """Widen an eligible price while allowing unselected expressions to typecheck."""
+    return price.cast(pl.Int128, strict=False)
+
+
+def finite_observation(price: pl.Expr) -> pl.Expr:
+    """Test availability without using the predicate cast for price arithmetic."""
+    # Polars does not accept Decimal in is_finite. All supported Decimal and
+    # integer values fit within Float64's finite range.
+    return price.cast(pl.Float64).is_finite()
+
+
+def price_difference(
+    left: pl.Expr, right: pl.Expr, *, absolute: bool = False, dtype_from: pl.Expr | None = None
+) -> pl.Expr:
+    """Compute a real-valued price difference, with optional pre-conversion magnitude."""
+    legacy = left - right
+    exact = wide_price(left) - wide_price(right)
+    if absolute:
+        legacy = legacy.abs()
+        exact = exact.abs()
+    target = pl.dtype_of(legacy / 1 if dtype_from is None else dtype_from)
+    return pl.when(integral_prices(left, right)).then(exact.cast(target)).otherwise(legacy.cast(target)).cast(target)
+
+
+def _combine(left: pl.Expr, right: pl.Expr, weight: int) -> pl.Expr:
+    return left + right if weight > 0 else left - right
+
+
+def _weighted(price: pl.Expr, weight: int) -> pl.Expr:
+    return price if abs(weight) == 1 else abs(weight) * price
+
+
+def _cast_exact_operand(operand: pl.Expr, target: pl.DataTypeExpr) -> pl.Expr:
+    # A historical fixed-width integer operator consumes a residue at its
+    # own width. Preserve that conversion without masking an observed operand.
+    return (
+        pl.when(target.matches(cs.integer()))
+        .then(operand.cast(target, strict=False, wrap_numerical=True))
+        .otherwise(operand.cast(target, strict=False))
+    )
+
+
+def _linear_price(prices: tuple[pl.Expr, ...], weights: tuple[int, ...], divisor: int | float | None) -> pl.Expr:
+    """Preserve the historical operation order while widening eligible integral prefixes."""
+    legacy = fallback = _weighted(prices[0], weights[0])
+    exact = _weighted(wide_price(prices[0]), weights[0])
+    for index, (price, weight) in enumerate(zip(prices[1:], weights[1:], strict=True), start=1):
+        term = _weighted(price, weight)
+        wide_term = _weighted(wide_price(price), weight)
+        next_legacy = _combine(legacy, term, weight)
+        target = pl.dtype_of(next_legacy)
+        operation = _combine(fallback, term, weight)
+        integer_prefix = integral_prices(*prices[:index])
+        integer_term = integral_prices(price)
+        prefix_has_arithmetic = index > 1 or abs(weights[0]) > 1
+
+        # Only widen the original integral subtrees. Once an operation has
+        # crossed a type boundary, its result keeps the historical coercion.
+        fallback = (
+            pl.when(integer_prefix & ~integer_term & prefix_has_arithmetic)
+            .then(_combine(_cast_exact_operand(exact, target), term, weight).cast(target))
+            .when(~integer_prefix & integer_term & (abs(weight) > 1))
+            .then(_combine(fallback, _cast_exact_operand(wide_term, target), weight).cast(target))
+            .otherwise(operation.cast(target))
+        )
+        legacy = next_legacy
+        exact = _combine(exact, wide_term, weight)
+
+    if divisor is None:
+        target = pl.dtype_of(legacy / 1)
+    else:
+        legacy = legacy / pl.lit(divisor)
+        fallback = fallback / pl.lit(divisor)
+        exact = exact / pl.lit(divisor)
+        target = pl.dtype_of(legacy)
+
+    # Keep the legacy arm uncast after division. On the floor, a Decimal
+    # divided by a floating literal plans as Decimal and materializes as Float64.
+    corrected = pl.when(integral_prices(*prices)).then(exact.cast(target))
+    return corrected.otherwise(fallback if divisor is not None else fallback.cast(target))
+
+
+def price_average(*prices: pl.Expr, weights: tuple[int, ...] | None = None, floating_divisor: bool = False) -> pl.Expr:
+    """Average exact eligible integer combinations with the caller's divisor type."""
+    factors = (1,) * len(prices) if weights is None else weights
+    total = sum(factors)
+    return _linear_price(prices, factors, float(total) if floating_divisor else total)
+
+
+def price_sum(left: pl.Expr, right: pl.Expr) -> pl.Expr:
+    """Return a real-valued sum formed before converting eligible prices."""
+    return _linear_price((left, right), (1, 1), None)
+
+
+def money_flow_numerator(high: pl.Expr, low: pl.Expr, close: pl.Expr) -> pl.Expr:
+    """Compute the signed close-location numerator before real division."""
+    return _linear_price((close, high, low), (2, -1, -1), None)
+
+
+def needs_wide_prices(*prices: pl.Series) -> bool:
+    """Select exact batch arithmetic from the declared price dtypes."""
+    return all(price.dtype.is_integer() and price.dtype not in (pl.Int128, pl.UInt128) for price in prices) and any(
+        price.dtype in _WIDE_INTEGERS for price in prices
+    )
+
+
+def needs_wide_sum(*prices: pl.Series, weights: tuple[int, ...] | None = None) -> bool:
+    """Check the total, its prefixes and standalone weighted terms for wide integers."""
+    return any(needs_wide_prices(*prices[:end]) for end in range(2, len(prices) + 1)) or (
+        weights is not None
+        and any(abs(weight) > 1 and needs_wide_prices(price) for price, weight in zip(prices, weights, strict=True))
+    )
+
+
+def as_c_prices(frame: pl.DataFrame, names: tuple[str, ...]) -> pl.DataFrame:
+    """Keep eligible integers exact and use binary64 for the other C inputs."""
+    return frame.with_columns(
+        pl.col(name).cast(pl.Float64)
+        for name in names
+        if not frame[name].dtype.is_integer() or frame[name].dtype in (pl.Int128, pl.UInt128)
+    )
+
+
+def c_first_row(frame: pl.DataFrame, *names: str) -> int:
+    """Find the first jointly available row using the TA-Lib Python prefix rule."""
+    valid = [
+        pl.col(name).is_not_null() if frame[name].dtype.is_integer() else pl.col(name).cast(pl.Float64).is_not_nan()
+        for name in names
+    ]
+    first = frame.select(pl.all_horizontal(valid).fill_null(False).arg_true().first()).item()
+    return len(frame) if first is None else first
+
+
+def c_price_result(frame: pl.DataFrame, result: pl.Expr) -> pl.Series:
+    """Evaluate a corrected batch expression with the C route's Float64 NaNs."""
+    return frame.select(result.cast(pl.Float64).fill_null(_NAN)).to_series()
+
+
+def c_price_average(
+    struct: pl.Series,
+    names: tuple[str, ...],
+    compute: Callable[..., NDArray[np.float64]],
+    *,
+    weights: tuple[int, ...] | None = None,
+) -> pl.Series:
+    """Use exact arithmetic when an accelerated average has eligible wide prices."""
+    # The Python wrapper's zero-lookback calls require a nonempty input.
+    if struct.is_empty():
+        return pl.Series([], dtype=pl.Float64)
+    frame = struct.struct.unnest()
+    operands = tuple(frame[name] for name in names)
+    if needs_wide_sum(*operands, weights=weights):
+        result = price_average(*(pl.col(name) for name in names), weights=weights)
+        return c_price_result(as_c_prices(frame, names), result)
+    return pl.Series(compute(*(price.to_numpy().astype(np.float64) for price in operands)))
+
+
+def c_period(
+    period: int,
+    compute: Callable[..., NDArray[np.float64] | tuple[NDArray[np.float64], ...]],
+    input_count: int,
+    *,
+    default: int | None = None,
+) -> int:
+    """Resolve the selected C route's period before inspecting data availability."""
+    if isinstance(period, Integral):
+        if period == _C_DEFAULT_PERIOD and default is not None:
+            return default
+        if 2 <= period <= 100_000:
+            return int(period)
+
+    # Delegate rejection and Python-wrapper coercion to the same backend on
+    # empty doubles. Every caller has a positive lookback for valid periods.
+    empty = np.empty(0, dtype=np.float64)
+    compute(*(empty,) * input_count, timeperiod=period)
+    effective = int(period)
+    return default if effective == _C_DEFAULT_PERIOD and default is not None else effective
+
+
+def c_rolling_midpoint(frame: pl.DataFrame, high: str, low: str, length: int) -> pl.Series:
+    """Evaluate rolling extrema on original values using the C route's gap rules."""
+    source = as_c_prices(frame, (high, low))
+    start = c_first_row(source, high, low)
+    active = source.slice(start).with_columns(pl.int_range(pl.len()).alias("_position"))
+    position = pl.col("_position")
+    block = position // length
+    end_of_block = position % length == length - 1
+    high_expr, low_expr = pl.col(high).fill_nan(None), pl.col(low).fill_nan(None)
+
+    def extrema(price: pl.Expr, *, maximum: bool) -> pl.Expr:
+        # C scans each block from either end. A missing initial incumbent
+        # cannot be replaced by comparison, even when other prices exist.
+        forward = price.cum_max() if maximum else price.cum_min()
+        reverse = price.cum_max(reverse=True) if maximum else price.cum_min(reverse=True)
+        prefix = pl.when(price.first().over(block).is_not_null()).then(forward.forward_fill().over(block))
+        suffix = pl.when(price.last().over(block).is_not_null()).then(reverse.backward_fill().over(block))
+        prior = suffix.shift(length - 1)
+        better = prefix > prior if maximum else prefix < prior
+        return pl.when(~end_of_block & better).then(prefix).otherwise(prior)
+
+    result = price_average(extrema(high_expr, maximum=True), extrema(low_expr, maximum=False))
+    return pl.Series([_NAN] * start, dtype=pl.Float64).append(c_price_result(active, result))

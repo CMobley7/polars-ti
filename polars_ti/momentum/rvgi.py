@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr
 from polars_ti.overlap.swma import swma
 
@@ -49,8 +50,8 @@ def rvgi(
         return None
 
     # Calculate ranges
-    close_open_range = close_expr - open_expr
-    high_low_range = high_expr - low_expr
+    close_open_range = price_difference(close_expr, open_expr)
+    high_low_range = price_difference(high_expr, low_expr)
 
     # Apply SWMA to ranges, then rolling sum
     swma_close_open = swma(close_open_range, length=swma_length)

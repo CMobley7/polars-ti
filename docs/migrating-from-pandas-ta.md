@@ -81,6 +81,20 @@ Notable ones:
 | `KCLe_20_2` / `KCBe_20_2` / `KCUe_20_2` | `KC_e_20_2` struct |
 | `VWAP_D` | `VWAP_1D` |
 
+Causal DPO, nondefault Z-score multipliers and adjusted EMA carry their mode in
+the column name. For one legacy causal DPO column, either of these calls keeps
+`DPO_20`.
+
+```python
+pl_df.select(ti.dpo("close", lookahead=False).alias("DPO_20"))
+pl_df.ti.dpo(lookahead=False, col_names="DPO_20")
+```
+
+A Study entry can also set `col_names="DPO_20"`. TTM Trend and Squeeze flags
+now use null for unavailable observations, including warmup and offset
+padding. See the full table and adjusted EMA rules in the
+[November correctness and migration note](upstream/2026-11-19-indicator-correctness.md).
+
 ## 7. Studies
 
 ```python

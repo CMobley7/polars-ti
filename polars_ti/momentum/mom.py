@@ -16,6 +16,7 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import c_period, c_price_result, needs_wide_prices, price_difference
 from polars_ti.utils._validate import v_expr
 
 
@@ -28,7 +29,7 @@ def mom(
     """Polars: Momentum (MOM)
 
     Measures speed of price movement.
-    MOM = close - close[n periods ago]
+    MOM = close - close[n periods ago]. Integer prices return a real-valued difference.
 
     Args:
         close: Column name or pl.Expr for 'close' prices
@@ -55,6 +56,10 @@ def mom(
         def compute_mom(s: pl.Series) -> pl.Series:
             from talib import MOM as TALIB_MOM
 
+            if needs_wide_prices(s):
+                effective = c_period(_length, TALIB_MOM, 1)
+                source = pl.col("price")
+                return c_price_result(s.alias("price").to_frame(), price_difference(source, source.shift(effective)))
             arr = s.to_numpy().astype(np.float64)
             result = TALIB_MOM(arr, timeperiod=_length)
             return pl.Series(result)
@@ -62,7 +67,7 @@ def mom(
         mom_expr = close_expr.map_batches(compute_mom, return_dtype=pl.Float64)
     else:
         # Pure Polars: MOM = close - close.shift(length)
-        mom_expr = close_expr - close_expr.shift(length)
+        mom_expr = price_difference(close_expr, close_expr.shift(length))
 
     if offset != 0:
         mom_expr = mom_expr.shift(offset)

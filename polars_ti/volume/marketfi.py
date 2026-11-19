@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr
 
 
@@ -43,7 +44,9 @@ def marketfi(
 
     _offset = offset
 
-    result = (high_expr - low_expr) / volume_expr
+    legacy = (high_expr - low_expr) / volume_expr
+    result = price_difference(high_expr, low_expr, dtype_from=legacy) / volume_expr
+    result = result.cast(pl.dtype_of(legacy))
 
     if _offset != 0:
         result = result.shift(_offset)

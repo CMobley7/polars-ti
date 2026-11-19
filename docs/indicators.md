@@ -8,8 +8,9 @@ Polars-TI provides **267 indicators and candlestick-pattern groups** across 10 c
 ## Causality and full-sample summaries
 
 For a backtest, outputs at row `t` must depend only on data available through `t`.
-`dpo(lookahead=False)` and `ichimoku(lookahead=False)` provide causal options;
-negative offsets intentionally move future output into earlier rows.
+`dpo(lookahead=False)` and `ichimoku(lookahead=False)` provide causal options.
+Causal DPO uses `DPO_<length>_centered0`. Negative offsets intentionally move
+future output into earlier rows.
 `tos_stdevall` fits a regression over the supplied sample (or trailing selected
 sample), and `vp` aggregates that sample into bins. They are descriptive summaries:
 both reject `lookahead=False` with `ValueError` because neither has a causal mode.
@@ -26,6 +27,18 @@ explicitly supplied. `xa` and `xb` in `xsignals` use the scale of the supplied
 signal (for example RSI's 0–100 scale versus an unbounded z-score).
 `long_run`/`short_run` take already-computed fast/slow expressions, not period
 numbers. `beta`/`correl` require a second comparison input.
+
+## Output availability and parameter names
+
+TTM Trend reports nullable Int32 direction. Squeeze and Squeeze Pro keep their
+Float64 momentum and use nullable Int64 or Boolean flags. Their flag padding
+and unobserved classifications are null.
+
+A nondefault Z-score multiplier adds a `_std` token. Opt-in normalized EMA adds
+`_adjust1`, followed by `_presma0` when using a first-price seed. Integer MOM
+returns a real-valued price difference. See the
+[November correctness and migration note](upstream/2026-11-19-indicator-correctness.md)
+for the full rules and examples.
 
 ## Candles (65)
 

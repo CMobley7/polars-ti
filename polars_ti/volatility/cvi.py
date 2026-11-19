@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -47,7 +48,7 @@ def cvi(
     _length = v_pos_int(length, "length")
     _offset = offset
 
-    hl_expr = high_expr - low_expr
+    hl_expr = price_difference(high_expr, low_expr)
     ema_hl = ema(hl_expr, length=_length, talib=False)
 
     result = pl.lit(100.0) * (ema_hl - ema_hl.shift(_length)) / ema_hl.shift(_length)

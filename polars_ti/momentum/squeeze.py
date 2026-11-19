@@ -3,9 +3,10 @@
 # Polars Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.momentum._squeeze import classify_squeeze, observation_inputs, squeeze_flags
+from polars_ti.utils._price import price_average
 from polars_ti.utils._validate import v_expr
 
 
@@ -54,7 +55,8 @@ def squeeze(
         offset (int): How many periods to offset the result. Default: 0
 
     Returns:
-        pl.Expr: Struct expression with SQZ (momentum), SQZ_ON, SQZ_OFF, SQZ_NO columns
+        pl.Expr: Struct with Float64 SQZ momentum and nullable SQZ_ON,
+            SQZ_OFF and SQZ_NO flags. A flag requires observed, finite bands.
     """
     from polars_ti.volatility.bbands import bbands
     from polars_ti.volatility.kc import kc
@@ -95,58 +97,6 @@ def squeeze(
         offset=0,
     )
 
-    # We need to access struct fields, which requires using map_batches
-    # to work with both inputs simultaneously
-    def compute_squeeze(df_struct: pl.DataFrame) -> pl.Series:
-        """Compute squeeze using struct fields."""
-        # Extract BB fields
-        bb_l = df_struct["bb_l"].to_numpy()
-        bb_u = df_struct["bb_u"].to_numpy()
-
-        # Extract KC fields
-        kc_l = df_struct["kc_l"].to_numpy()
-        kc_u = df_struct["kc_u"].to_numpy()
-
-        # Extract momentum
-        sqz_val = df_struct["sqz_val"].to_numpy()
-
-        # Squeeze conditions
-        squeeze_on = (bb_l > kc_l) & (bb_u < kc_u)
-        squeeze_off = (bb_l < kc_l) & (bb_u > kc_u)
-        no_squeeze = ~squeeze_on & ~squeeze_off
-
-        if asint:
-            squeeze_on = squeeze_on.astype(np.int64)
-            squeeze_off = squeeze_off.astype(np.int64)
-            no_squeeze = no_squeeze.astype(np.int64)
-
-        if offset != 0:
-            sqz_val = np.roll(sqz_val, offset)
-            squeeze_on = np.roll(squeeze_on, offset)
-            squeeze_off = np.roll(squeeze_off, offset)
-            no_squeeze = np.roll(no_squeeze, offset)
-            if offset > 0:
-                sqz_val[:offset] = np.nan
-                if asint:
-                    squeeze_on[:offset] = 0
-                    squeeze_off[:offset] = 0
-                    no_squeeze[:offset] = 0
-            else:
-                sqz_val[offset:] = np.nan
-                if asint:
-                    squeeze_on[offset:] = 0
-                    squeeze_off[offset:] = 0
-                    no_squeeze[offset:] = 0
-
-        return pl.DataFrame(
-            {
-                f"SQZ{_props}": sqz_val,
-                "SQZ_ON": squeeze_on,
-                "SQZ_OFF": squeeze_off,
-                "SQZ_NO": no_squeeze,
-            }
-        ).to_struct(f"SQZ{_props}")
-
     # Calculate momentum component
     if lazybear:
         # LazyBear mode (matches f158f3e squeeze(lazybear=True)):
@@ -157,40 +107,32 @@ def squeeze(
         highest_high = high_expr.rolling_max(window_size=kc_length)
         lowest_low = low_expr.rolling_min(window_size=kc_length)
         kc_mid = kc_struct.struct.field("kcb")
-        avg_ = 0.5 * (0.5 * (highest_high + lowest_low) + kc_mid)
+        avg_ = 0.5 * (price_average(highest_high, lowest_low) + kc_mid)
         sqz_val = linreg(close_expr - avg_, length=kc_length, offset=0)
     else:
         # Standard mode: smoothed momentum
         momo = mom(close_expr, length=mom_length, talib=False, offset=0)
         sqz_val = ma(name=mamode, source=momo, length=mom_smooth, talib=False)
 
-    # Build struct with all needed values and compute
-    # This is complex - we need to handle struct extraction properly
-    # We'll use a simpler approach: compute all parts separately
-
-    # Return type depends on asint
-    on_dtype = pl.Int64 if asint else pl.Boolean
-
-    return_dtype = pl.Struct(
-        [
-            pl.Field(f"SQZ{_props}", pl.Float64),
-            pl.Field("SQZ_ON", on_dtype),
-            pl.Field("SQZ_OFF", on_dtype),
-            pl.Field("SQZ_NO", on_dtype),
-        ]
-    )
-
-    # Create combined struct for map_batches
+    name = f"SQZ{_props}"
     combined = pl.struct(
-        [
-            bb_struct.struct.field(bb_lower_name).alias("bb_l"),
-            bb_struct.struct.field(bb_upper_name).alias("bb_u"),
-            kc_struct.struct.field("kcl").alias("kc_l"),
-            kc_struct.struct.field("kcu").alias("kc_u"),
-            sqz_val.alias("sqz_val"),
-        ]
+        bb_struct.alias("_bb"),
+        kc_struct.alias("_kc"),
+        *observation_inputs(high_expr, low_expr, close_expr, use_tr=use_tr),
+        sqz_val.alias("_momentum"),
     )
 
-    return combined.map_batches(lambda s: compute_squeeze(s.struct.unnest()), return_dtype=return_dtype).alias(
-        f"SQZ{_props}"
+    def flags(ready: pl.Expr) -> tuple[pl.Expr, ...]:
+        bb, kc_bounds = pl.col("_bb"), pl.col("_kc")
+        return squeeze_flags(
+            ready,
+            bb.struct.field(bb_lower_name),
+            bb.struct.field(bb_upper_name),
+            kc_bounds.struct.field("kcl"),
+            kc_bounds.struct.field("kcu"),
+        )
+
+    labels = ("SQZ_ON", "SQZ_OFF", "SQZ_NO")
+    return classify_squeeze(
+        combined, flags, labels, name, bb_length=bb_length, kc_length=kc_length, asint=asint, offset=offset
     )

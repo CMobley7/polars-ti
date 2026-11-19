@@ -35,7 +35,8 @@ def dpo(
         offset: Shift result. Default: 0
 
     Returns:
-        pl.Expr: DPO expression
+        pl.Expr: DPO_<length> for centered output or
+            DPO_<length>_centered0 for causal output.
     """
     from polars_ti.overlap.sma import sma
 
@@ -53,4 +54,5 @@ def dpo(
     if offset != 0:
         dpo_expr = dpo_expr.shift(offset)
 
-    return dpo_expr.alias(f"DPO_{length}")
+    suffix = "" if _centered else "_centered0"
+    return dpo_expr.alias(f"DPO_{length}{suffix}")

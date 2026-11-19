@@ -7,7 +7,37 @@ import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._math import non_zero_range
+from polars_ti.utils._price import (
+    as_c_prices,
+    c_first_row,
+    c_price_result,
+    integral_prices,
+    money_flow_numerator,
+    needs_wide_prices,
+    price_difference,
+)
 from polars_ti.utils._validate import v_expr
+
+
+def _ad_c_exact(frame: pl.DataFrame) -> pl.Series:
+    names = ("high", "low", "close", "volume")
+    source = as_c_prices(frame, names)
+    high, low, close, volume = (pl.col(name) for name in names)
+    start = c_first_row(source, *names)
+    width = price_difference(high, low)
+    partial = price_difference(close, low) - price_difference(high, close)
+    numerator = (
+        pl.when(integral_prices(high, low, close)).then(money_flow_numerator(high, low, close)).otherwise(partial)
+    )
+    # C skips a nonpositive or unavailable range but propagates a missing
+    # close or volume when the range is positive.
+    present = pl.int_range(pl.len()) >= start
+    flow = (
+        pl.when(present & width.is_not_nan() & (width > 0))
+        .then((numerator / width * volume).fill_null(float("nan")))
+        .otherwise(0.0)
+    )
+    return c_price_result(source, pl.when(present).then(flow.cum_sum()))
 
 
 def ad(
@@ -52,9 +82,14 @@ def ad(
         def compute_ad(df: pl.DataFrame) -> pl.Series:
             from talib import AD as TALIB_AD
 
-            h = df["high"].to_numpy().astype(np.float64)
-            l = df["low"].to_numpy().astype(np.float64)
-            c = df["close"].to_numpy().astype(np.float64)
+            if df.is_empty():
+                return pl.Series([], dtype=pl.Float64)
+            high, low, close = (df[name] for name in ("high", "low", "close"))
+            if needs_wide_prices(high, low) or needs_wide_prices(close, low) or needs_wide_prices(high, close):
+                return _ad_c_exact(df)
+            h = high.to_numpy().astype(np.float64)
+            l = low.to_numpy().astype(np.float64)
+            c = close.to_numpy().astype(np.float64)
             v = df["volume"].to_numpy().astype(np.float64)
             result = TALIB_AD(h, l, c, v)
             return pl.Series("AD", result)
@@ -71,7 +106,7 @@ def ad(
     else:
         # Pure Polars: AD = cumsum(volume * (2*close - high - low) / (high - low))
         hl_range_safe = non_zero_range(high_expr, low_expr)
-        clv = (2 * close_expr - high_expr - low_expr) / hl_range_safe
+        clv = money_flow_numerator(high_expr, low_expr, close_expr) / hl_range_safe
         flow = clv * volume_expr
         started = flow.is_finite().fill_null(False).cum_max()
         accumulated = pl.when(started).then(flow).otherwise(0.0).cum_sum()

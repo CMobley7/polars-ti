@@ -318,11 +318,12 @@ def non_zero_range(high: IntoExpr, low: IntoExpr) -> PlExpr:
 
     This prevents division by zero in crypto data where high == low.
     """
+    from polars_ti.utils._price import price_difference
     from polars_ti.utils._validate import v_expr
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
-    diff = high_expr - low_expr
+    diff = price_difference(high_expr, low_expr)
     return pl.when(diff == 0).then(diff + sflt.epsilon).otherwise(diff)
 
 

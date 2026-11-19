@@ -2,14 +2,42 @@
 # =============================================================================
 # Polars ACCBANDS Implementation (pl_ma composition + TA-Lib option)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.maps import Imports
 from polars_ti.utils._math import non_zero_range
+from polars_ti.utils._price import c_first_row, c_period, needs_wide_prices, price_difference, price_sum
 from polars_ti.utils._validate import v_expr
 from polars_ti.utils import v_talib
+
+
+def _accbands_c_exact(
+    frame: pl.DataFrame, length: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    from talib import SMA
+
+    names = ("_high", "_low", "_close")
+    start = c_first_row(frame, *names)
+    if start == len(frame):
+        return np.full(len(frame), np.nan), np.full(len(frame), np.nan), np.full(len(frame), np.nan)
+
+    high, low, close = (pl.col(name) for name in names)
+    width = price_difference(high, low)
+    total = price_sum(high, low)
+    # The C band factor uses a relative zero test to handle cancellation.
+    scale = high.cast(pl.Float64).abs() + low.cast(pl.Float64).abs()
+    factor = pl.when(total.abs() <= 1e-14 * scale).then(0.0).otherwise(4 * width / total)
+    bands = frame.slice(start).select(
+        (high.cast(pl.Float64) * (1 + factor)).alias("upper"),
+        close.cast(pl.Float64),
+        (low.cast(pl.Float64) * (1 - factor)).alias("lower"),
+    )
+    prefix = np.full(start, np.nan)
+    upper, middle, lower = (np.concatenate((prefix, SMA(band.to_numpy(), timeperiod=length))) for band in bands)
+    return upper, middle, lower
 
 
 def accbands(
@@ -66,11 +94,14 @@ def accbands(
             from talib import ACCBANDS
 
             df = struct.struct.unnest()
-            high_arr = df["_high"].to_numpy().astype(np.float64)
-            low_arr = df["_low"].to_numpy().astype(np.float64)
-            close_arr = df["_close"].to_numpy().astype(np.float64)
-
-            upper, mid, lower = ACCBANDS(high_arr, low_arr, close_arr, timeperiod=_length)
+            high, low, close = (df[name] for name in ("_high", "_low", "_close"))
+            if needs_wide_prices(high, low):
+                effective = c_period(_length, ACCBANDS, 3, default=20)
+                upper, mid, lower = _accbands_c_exact(df, effective)
+            else:
+                upper, mid, lower = ACCBANDS(
+                    *(column.to_numpy().astype(np.float64) for column in (high, low, close)), timeperiod=_length
+                )
 
             if _offset != 0:
                 lower = np.roll(lower, _offset)
@@ -121,7 +152,7 @@ def accbands(
         hl_range = non_zero_range(high_expr, low_expr)
 
         # hl_ratio = c * hl_range / (high + low)
-        hl_ratio = (pl.lit(c) * hl_range) / (high_expr + low_expr)
+        hl_ratio = (pl.lit(c) * hl_range) / price_sum(high_expr, low_expr)
 
         # Lower = low * (1 - hl_ratio), Upper = high * (1 + hl_ratio)
         lower_raw = low_expr * (pl.lit(1.0) - hl_ratio)

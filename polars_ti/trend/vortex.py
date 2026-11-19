@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr
 
 
@@ -46,8 +47,8 @@ def vortex(
     tr = true_range(high_expr, low_expr, close_expr)
     tr_sum = tr.rolling_sum(window_size=length)
 
-    vmp = (high_expr - low_expr.shift(drift)).abs()
-    vmm = (low_expr - high_expr.shift(drift)).abs()
+    vmp = price_difference(high_expr, low_expr.shift(drift), absolute=True)
+    vmm = price_difference(low_expr, high_expr.shift(drift), absolute=True)
 
     vip = vmp.rolling_sum(window_size=length) / tr_sum
     vim = vmm.rolling_sum(window_size=length) / tr_sum

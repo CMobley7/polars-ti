@@ -2,11 +2,8 @@
 # =============================================================================
 # Polars AVGPRICE Implementation
 # =============================================================================
-import polars as pl
-import numpy as np
-
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
+from polars_ti.overlap.ohlc4 import _ohlc4
 
 
 def avgprice(
@@ -33,45 +30,4 @@ def avgprice(
     Returns:
         pl.Expr: AVGPRICE expression.
     """
-    from polars_ti.maps import Imports
-    from polars_ti.utils import v_talib
-
-    open_expr = v_expr(open_)
-    high_expr = v_expr(high)
-    low_expr = v_expr(low)
-    close_expr = v_expr(close)
-    if any(e is None for e in [open_expr, high_expr, low_expr, close_expr]):
-        return None
-
-    _use_talib = Imports["talib"] and v_talib(talib)
-    _offset = offset
-
-    if _use_talib:
-
-        def _compute(struct: pl.Series) -> pl.Series:
-            from talib import AVGPRICE
-
-            df = struct.struct.unnest()
-            result = AVGPRICE(
-                df["_open"].to_numpy().astype(np.float64),
-                df["_high"].to_numpy().astype(np.float64),
-                df["_low"].to_numpy().astype(np.float64),
-                df["_close"].to_numpy().astype(np.float64),
-            )
-            return pl.Series(result)
-
-        result = pl.struct(
-            [
-                open_expr.alias("_open"),
-                high_expr.alias("_high"),
-                low_expr.alias("_low"),
-                close_expr.alias("_close"),
-            ]
-        ).map_batches(_compute, return_dtype=pl.Float64)
-    else:
-        result = (open_expr + high_expr + low_expr + close_expr) / pl.lit(4.0)
-
-    if _offset != 0:
-        result = result.shift(_offset)
-
-    return result.alias("AVGPRICE")
+    return _ohlc4(open_, high, low, close, talib, offset, name="AVGPRICE", floating_divisor=True)

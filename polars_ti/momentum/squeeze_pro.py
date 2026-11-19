@@ -3,9 +3,9 @@
 # Polars Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.momentum._squeeze import classify_squeeze, observation_inputs, squeeze_flags
 from polars_ti.utils._validate import v_expr
 
 
@@ -53,8 +53,9 @@ def squeeze_pro(
         offset (int): How many periods to offset the result. Default: 0
 
     Returns:
-        pl.Expr: Struct with SQZPRO, SQZPRO_ON_WIDE, SQZPRO_ON_NORMAL,
-            SQZPRO_ON_NARROW, SQZPRO_OFF, SQZPRO_NO columns
+        pl.Expr: Struct with Float64 SQZPRO momentum and nullable SQZPRO_ON_WIDE,
+            SQZPRO_ON_NORMAL, SQZPRO_ON_NARROW, SQZPRO_OFF and SQZPRO_NO flags.
+            Each flag requires the observed, finite bounds it compares.
     """
     from polars_ti.volatility.bbands import bbands
     from polars_ti.volatility.kc import kc
@@ -80,134 +81,44 @@ def squeeze_pro(
     bb_lower_name = f"BBL_{bb_length}_{bb_std}"
     bb_upper_name = f"BBU_{bb_length}_{bb_std}"
 
-    # Calculate three Keltner Channels
-    kc_wide = kc(
-        high_expr,
-        low_expr,
-        close_expr,
-        length=kc_length,
-        scalar=kc_scalar_wide,
-        mamode=mamode,
-        talib=True,
-        tr=use_tr,
-        offset=0,
-    )
-    kc_normal = kc(
-        high_expr,
-        low_expr,
-        close_expr,
-        length=kc_length,
-        scalar=kc_scalar_normal,
-        mamode=mamode,
-        talib=True,
-        tr=use_tr,
-        offset=0,
-    )
-    kc_narrow = kc(
-        high_expr,
-        low_expr,
-        close_expr,
-        length=kc_length,
-        scalar=kc_scalar_narrow,
-        mamode=mamode,
-        talib=True,
-        tr=use_tr,
-        offset=0,
+    channels = tuple(
+        kc(
+            high_expr,
+            low_expr,
+            close_expr,
+            length=kc_length,
+            scalar=scalar,
+            mamode=mamode,
+            talib=True,
+            tr=use_tr,
+            offset=0,
+        )
+        for scalar in (kc_scalar_wide, kc_scalar_normal, kc_scalar_narrow)
     )
 
     # Calculate momentum component
     momo = mom(close_expr, length=mom_length, talib=False, offset=0)
     sqz_val = ma(name=mamode, source=momo, length=mom_smooth, talib=False)
 
-    def compute_squeeze_pro(df_struct: pl.DataFrame) -> pl.Series:
-        """Compute squeeze pro using struct fields."""
-        bb_l = df_struct["bb_l"].to_numpy()
-        bb_u = df_struct["bb_u"].to_numpy()
-
-        kc_wide_l = df_struct["kc_wide_l"].to_numpy()
-        kc_wide_u = df_struct["kc_wide_u"].to_numpy()
-        kc_normal_l = df_struct["kc_normal_l"].to_numpy()
-        kc_normal_u = df_struct["kc_normal_u"].to_numpy()
-        kc_narrow_l = df_struct["kc_narrow_l"].to_numpy()
-        kc_narrow_u = df_struct["kc_narrow_u"].to_numpy()
-
-        sqz = df_struct["sqz_val"].to_numpy()
-
-        # Classify squeezes
-        squeeze_on_wide = (bb_l > kc_wide_l) & (bb_u < kc_wide_u)
-        squeeze_on_normal = (bb_l > kc_normal_l) & (bb_u < kc_normal_u)
-        squeeze_on_narrow = (bb_l > kc_narrow_l) & (bb_u < kc_narrow_u)
-        squeeze_off_wide = (bb_l < kc_wide_l) & (bb_u > kc_wide_u)
-        no_squeeze = ~squeeze_on_wide & ~squeeze_off_wide
-
-        if asint:
-            squeeze_on_wide = squeeze_on_wide.astype(np.int64)
-            squeeze_on_normal = squeeze_on_normal.astype(np.int64)
-            squeeze_on_narrow = squeeze_on_narrow.astype(np.int64)
-            squeeze_off_wide = squeeze_off_wide.astype(np.int64)
-            no_squeeze = no_squeeze.astype(np.int64)
-
-        if offset != 0:
-            sqz = np.roll(sqz, offset)
-            squeeze_on_wide = np.roll(squeeze_on_wide, offset)
-            squeeze_on_normal = np.roll(squeeze_on_normal, offset)
-            squeeze_on_narrow = np.roll(squeeze_on_narrow, offset)
-            squeeze_off_wide = np.roll(squeeze_off_wide, offset)
-            no_squeeze = np.roll(no_squeeze, offset)
-            if offset > 0:
-                sqz[:offset] = np.nan
-                if asint:
-                    squeeze_on_wide[:offset] = 0
-                    squeeze_on_normal[:offset] = 0
-                    squeeze_on_narrow[:offset] = 0
-                    squeeze_off_wide[:offset] = 0
-                    no_squeeze[:offset] = 0
-            else:
-                sqz[offset:] = np.nan
-                if asint:
-                    squeeze_on_wide[offset:] = 0
-                    squeeze_on_normal[offset:] = 0
-                    squeeze_on_narrow[offset:] = 0
-                    squeeze_off_wide[offset:] = 0
-                    no_squeeze[offset:] = 0
-
-        return pl.DataFrame(
-            {
-                f"SQZPRO{_props}": sqz,
-                "SQZPRO_ON_WIDE": squeeze_on_wide,
-                "SQZPRO_ON_NORMAL": squeeze_on_normal,
-                "SQZPRO_ON_NARROW": squeeze_on_narrow,
-                "SQZPRO_OFF": squeeze_off_wide,
-                "SQZPRO_NO": no_squeeze,
-            }
-        ).to_struct(f"SQZPRO{_props}")
-
-    on_dtype = pl.Int64 if asint else pl.Boolean
-    return_dtype = pl.Struct(
-        [
-            pl.Field(f"SQZPRO{_props}", pl.Float64),
-            pl.Field("SQZPRO_ON_WIDE", on_dtype),
-            pl.Field("SQZPRO_ON_NORMAL", on_dtype),
-            pl.Field("SQZPRO_ON_NARROW", on_dtype),
-            pl.Field("SQZPRO_OFF", on_dtype),
-            pl.Field("SQZPRO_NO", on_dtype),
-        ]
-    )
-
+    name = f"SQZPRO{_props}"
+    channel_names = ("_wide", "_normal", "_narrow")
     combined = pl.struct(
-        [
-            bb_struct.struct.field(bb_lower_name).alias("bb_l"),
-            bb_struct.struct.field(bb_upper_name).alias("bb_u"),
-            kc_wide.struct.field("kcl").alias("kc_wide_l"),
-            kc_wide.struct.field("kcu").alias("kc_wide_u"),
-            kc_normal.struct.field("kcl").alias("kc_normal_l"),
-            kc_normal.struct.field("kcu").alias("kc_normal_u"),
-            kc_narrow.struct.field("kcl").alias("kc_narrow_l"),
-            kc_narrow.struct.field("kcu").alias("kc_narrow_u"),
-            sqz_val.alias("sqz_val"),
-        ]
+        bb_struct.alias("_bb"),
+        *(channel.alias(label) for channel, label in zip(channels, channel_names, strict=True)),
+        *observation_inputs(high_expr, low_expr, close_expr, use_tr=use_tr),
+        sqz_val.alias("_momentum"),
     )
 
-    return combined.map_batches(lambda s: compute_squeeze_pro(s.struct.unnest()), return_dtype=return_dtype).alias(
-        f"SQZPRO{_props}"
+    def flags(ready: pl.Expr) -> tuple[pl.Expr, ...]:
+        bb = pl.col("_bb")
+        bb_lower, bb_upper = bb.struct.field(bb_lower_name), bb.struct.field(bb_upper_name)
+        wide, normal, narrow = (
+            squeeze_flags(ready, bb_lower, bb_upper, channel.struct.field("kcl"), channel.struct.field("kcu"))
+            for channel in (pl.col(label) for label in channel_names)
+        )
+        return wide[0], normal[0], narrow[0], wide[1], wide[2]
+
+    labels = ("SQZPRO_ON_WIDE", "SQZPRO_ON_NORMAL", "SQZPRO_ON_NARROW", "SQZPRO_OFF", "SQZPRO_NO")
+    return classify_squeeze(
+        combined, flags, labels, name, bb_length=bb_length, kc_length=kc_length, asint=asint, offset=offset
     )

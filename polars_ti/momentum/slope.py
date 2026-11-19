@@ -6,6 +6,7 @@ import polars as pl
 import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr
 
 
@@ -39,7 +40,7 @@ def slope(
 
     # slope = (close - close.shift(length)) / length
     # This is equivalent to nb_idiff(close, length) / length
-    slope_expr = (close_expr - close_expr.shift(length)) / length
+    slope_expr = price_difference(close_expr, close_expr.shift(length)) / length
 
     if as_angle:
         # Convert to angle using arctan

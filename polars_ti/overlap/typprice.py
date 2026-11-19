@@ -2,11 +2,8 @@
 # =============================================================================
 # Polars TYPPRICE Implementation
 # =============================================================================
-import polars as pl
-import numpy as np
-
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
+from polars_ti.overlap.hlc3 import hlc3
 
 
 def typprice(
@@ -31,42 +28,5 @@ def typprice(
     Returns:
         pl.Expr: TYPPRICE expression.
     """
-    from polars_ti.maps import Imports
-    from polars_ti.utils import v_talib
-
-    high_expr = v_expr(high)
-    low_expr = v_expr(low)
-    close_expr = v_expr(close)
-    if any(e is None for e in [high_expr, low_expr, close_expr]):
-        return None
-
-    _use_talib = Imports["talib"] and v_talib(talib)
-    _offset = offset
-
-    if _use_talib:
-
-        def _compute(struct: pl.Series) -> pl.Series:
-            from talib import TYPPRICE
-
-            df = struct.struct.unnest()
-            result = TYPPRICE(
-                df["_high"].to_numpy().astype(np.float64),
-                df["_low"].to_numpy().astype(np.float64),
-                df["_close"].to_numpy().astype(np.float64),
-            )
-            return pl.Series(result)
-
-        result = pl.struct(
-            [
-                high_expr.alias("_high"),
-                low_expr.alias("_low"),
-                close_expr.alias("_close"),
-            ]
-        ).map_batches(_compute, return_dtype=pl.Float64)
-    else:
-        result = (high_expr + low_expr + close_expr) / pl.lit(3.0)
-
-    if _offset != 0:
-        result = result.shift(_offset)
-
-    return result.alias("TYPPRICE")
+    result = hlc3(high, low, close, talib=talib, offset=offset)
+    return None if result is None else result.alias("TYPPRICE")

@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr
 
 
@@ -45,8 +46,8 @@ def rwi(
     atr_expr = atr(high_expr, low_expr, close_expr, length=length, mamode=mamode, talib=talib)
     denom = atr_expr * (length**0.5)
 
-    rwi_high = (high_expr - low_expr.shift(length)) / denom
-    rwi_low = (high_expr.shift(length) - low_expr) / denom
+    rwi_high = price_difference(high_expr, low_expr.shift(length)) / denom
+    rwi_low = price_difference(high_expr.shift(length), low_expr) / denom
 
     if offset != 0:
         rwi_high = rwi_high.shift(offset)

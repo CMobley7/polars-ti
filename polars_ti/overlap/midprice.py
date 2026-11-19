@@ -6,6 +6,7 @@ import polars as pl
 import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import c_period, c_rolling_midpoint, needs_wide_prices, price_average
 from polars_ti.utils._validate import v_expr
 from polars_ti.maps import Imports
 
@@ -18,6 +19,9 @@ def midprice(
     offset: int = 0,
 ) -> PlExpr:
     """Polars: Midprice (average of rolling high and low)
+
+    Eligible integer extrema are averaged after widening their sum. The
+    accelerated route returns Float64 and pads offsets with NaN.
 
     Args:
         high: Column name or pl.Expr for 'high' prices
@@ -37,16 +41,16 @@ def midprice(
         def compute_midprice(struct: pl.Series) -> pl.Series:
             from talib import MIDPRICE
 
-            h = struct.struct.field("h").to_numpy()
-            l = struct.struct.field("l").to_numpy()
-            result = MIDPRICE(h, l, length)
-            if offset != 0:
-                result = np.roll(result, offset)
-                if offset > 0:
-                    result[:offset] = np.nan
-                else:
-                    result[offset:] = np.nan
-            return pl.Series(result)
+            frame = struct.struct.unnest()
+            high, low = frame["h"], frame["l"]
+            if needs_wide_prices(high, low):
+                effective = c_period(length, MIDPRICE, 2, default=14)
+                result = c_rolling_midpoint(frame, "h", "l", effective)
+            else:
+                result = pl.Series(
+                    MIDPRICE(high.to_numpy().astype(np.float64), low.to_numpy().astype(np.float64), length)
+                )
+            return result.shift(offset, fill_value=float("nan")) if offset != 0 else result
 
         return (
             pl.struct(
@@ -55,13 +59,13 @@ def midprice(
                     low_expr.alias("l"),
                 ]
             )
-            .map_batches(compute_midprice)
+            .map_batches(compute_midprice, return_dtype=pl.Float64)
             .alias(f"MIDPRICE_{length}")
         )
     else:
         lowest_low = low_expr.rolling_min(length)
         highest_high = high_expr.rolling_max(length)
-        result = (lowest_low + highest_high) / 2
+        result = price_average(lowest_low, highest_high)
         if offset != 0:
             result = result.shift(offset)
         return result.alias(f"MIDPRICE_{length}")

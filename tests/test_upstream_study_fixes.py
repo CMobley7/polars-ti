@@ -42,5 +42,5 @@ def test_unused_studywide_keys_and_sequential_dependency() -> None:
         frame.ti.study(study, errors="raise", lenght=11)
     with pytest.warns(RuntimeWarning, match="lenght"):
         result = frame.ti.study(study, errors="warn", lenght=11, length=2)
-    assert result.columns == ["close", "SMA_2", "DPO_2"]
-    assert result["DPO_2"].to_list() == [None, None, None, -1.5, -1.5]
+    assert result.columns == ["close", "SMA_2", "DPO_2_centered0"]
+    assert result["DPO_2_centered0"].to_list() == [None, None, None, -1.5, -1.5]

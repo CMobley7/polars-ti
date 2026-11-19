@@ -43,6 +43,7 @@ def vfi(
     """
     from polars_ti.ma import ma
     from polars_ti.overlap.ema import ema
+    from polars_ti.overlap.hlc3 import hlc3
 
     close_expr = v_expr(close)
     volume_expr = v_expr(volume)
@@ -57,7 +58,7 @@ def vfi(
         high_expr, low_expr = v_expr(high), v_expr(low)
         if high_expr is None or low_expr is None:
             raise ValueError("VFI high and low must be column names or expressions")
-        typical = (high_expr + low_expr + close_expr) / 3.0
+        typical = hlc3(high_expr, low_expr, close_expr, talib=False)
     typical = pl.when(typical.is_finite() & (typical > 0)).then(typical).otherwise(None)
     logarithm = typical.log().diff()
     cutoff = coef * logarithm.rolling_std(window_size=30, ddof=0) * close_expr

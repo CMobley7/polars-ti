@@ -6,6 +6,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._math import non_zero_range
+from polars_ti.utils._price import money_flow_numerator
 from polars_ti.utils._validate import v_expr
 
 
@@ -45,7 +46,7 @@ def cmf(
     # Note: Unlike AD which uses cumsum, CMF uses rolling_sum - cannot reuse pl_ad
     # CLV (Close Location Value) = (2*close - high - low) / (high - low)
     hl_range_safe = non_zero_range(high_expr, low_expr)
-    clv = (2 * close_expr - high_expr - low_expr) / hl_range_safe
+    clv = money_flow_numerator(high_expr, low_expr, close_expr) / hl_range_safe
     ad_component = clv * volume_expr
 
     cmf_expr = ad_component.rolling_sum(window_size=length, min_samples=length) / volume_expr.rolling_sum(

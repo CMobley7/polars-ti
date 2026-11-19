@@ -2,10 +2,16 @@
 # =============================================================================
 # Polars EMA Implementation
 # =============================================================================
+from fractions import Fraction
+from math import expm1, isfinite, log1p, ulp
+from statistics import mean
+from sys import float_info
+
+import numpy as np
 import polars as pl
 from numba import njit
-from numpy import empty, float64, nan, isnan
-
+from numpy import empty, float64, isnan, nan
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._validate import v_expr, v_pos_int
@@ -65,6 +71,165 @@ def _ema_numba(close, length, presma=True, adjust=False):
     return result
 
 
+# Bounds keep the cancellation estimate inside the normal binary64 range.
+_MIN_ORDINARY = 2.0**-450
+_MAX_ORDINARY = 2.0**450
+_UPDATE_ROUNDING = 2.0**-50
+_CANCELLATION_THRESHOLD = 2.0**-47
+_BINARY64_UNIT_SHIFT = 1074
+_MAX_FLOAT_UNITS = int(float_info.max) << _BINARY64_UNIT_SHIFT
+_REPLAY_REDUCE_AT = 4096
+_REPLAY_RETAINED_BITS = 3072
+
+
+@njit(cache=True)
+def _seed_position(finite: NDArray[np.bool_], length: int) -> int:
+    """Find the first completed seed window, stopping after its last row."""
+    consecutive = 0
+    for index, valid in enumerate(finite):
+        consecutive = consecutive + 1 if valid else 0
+        if consecutive == length:
+            return index
+    return -1
+
+
+def _magnitude_hazard(values: NDArray[np.float64]) -> NDArray[np.bool_]:
+    magnitudes = np.abs(values)
+    return ~np.isfinite(values) | (magnitudes > _MAX_ORDINARY) | ((magnitudes != 0) & (magnitudes < _MIN_ORDINARY))
+
+
+@njit(cache=True)
+def _cancellation_trigger(
+    observations: NDArray[np.float64], candidates: NDArray[np.float64], length: int, error: float
+) -> int:
+    """Track prefix uncertainty until the first cancellation that requires replay."""
+    alpha = 2.0 / (length + 1)
+    log_decay = log1p(-alpha)
+    count = 1
+    for index in range(1, len(observations)):
+        price = observations[index]
+        if not isfinite(price):
+            continue
+        count += 1
+        previous, current = candidates[index - 1], candidates[index]
+        if price == previous == current:
+            continue  # A fixed point adds no uncertainty.
+
+        weight = (length + 1) / (2.0 * length) if count == 2 else -alpha / expm1(count * log_decay)
+        retained_weight = 1.0 - weight
+        old = retained_weight * previous
+        fresh = weight * price
+        gross = abs(old) + abs(fresh)
+        error = min(1.0, retained_weight + _UPDATE_ROUNDING) * error + abs(current - (old + fresh))
+        error += _UPDATE_ROUNDING * gross
+        opposing = previous < 0 < price or price < 0 < previous
+        if opposing and error >= _CANCELLATION_THRESHOLD * abs(current):
+            return index
+    return len(observations)
+
+
+def _stable_suffix(observations: NDArray[np.float64], seed: Fraction, length: int, trigger: int) -> NDArray[np.float64]:
+    """Replay once in bounded integer units and return the exceptional suffix."""
+    decay_num, decay_den = Fraction(length - 1, length + 1).as_integer_ratio()
+    # Every float is a multiple of the minimum subnormal. Dividing the exact
+    # SMA seed by that unit can leave a fractional number of units.
+    total, mass = (seed * (1 << _BINARY64_UNIT_SHIFT)).as_integer_ratio()
+    denominator = mass
+    current = float(seed)
+    suffix = np.empty(len(observations) - trigger, dtype=np.float64)
+    if trigger == 0:
+        suffix[0] = current
+
+    for index in range(1, len(observations)):
+        price = float(observations[index])
+        if isfinite(price):
+            numerator, price_den = price.as_integer_ratio()
+            units = numerator << (_BINARY64_UNIT_SHIFT - (price_den.bit_length() - 1))
+
+            denominator *= decay_den
+            total = total * decay_num + units * denominator
+            mass = mass * decay_num + denominator
+
+            # Reduce the common scale while retaining hundreds of guard bits
+            # beyond the full exponent range of any binary64 observation.
+            bits = denominator.bit_length()
+            if bits > _REPLAY_REDUCE_AT:
+                scale = 1 << (bits - _REPLAY_RETAINED_BITS)
+                total = round(Fraction(total, scale))
+                mass = round(Fraction(mass, scale))
+                denominator = round(Fraction(denominator, scale))
+
+            if index >= trigger:
+                bound = _MAX_FLOAT_UNITS * mass
+                bounded = max(-bound, min(bound, total))
+                current = bounded / (mass << _BINARY64_UNIT_SHIFT)
+        if index >= trigger:
+            suffix[index - trigger] = current
+    return suffix
+
+
+def _adjusted_batch(prices: pl.Series, length: int, presma: bool) -> pl.Series:
+    values = prices.to_numpy()
+    finite = np.isfinite(values)
+    if presma:
+        first = _seed_position(finite, length)
+    else:
+        first = int(finite.argmax()) if finite.any() else -1
+    if first < 0:
+        return pl.repeat(nan, len(prices), dtype=pl.Float64, eager=True)
+
+    observations = values[first:]
+    observed = finite[first:]
+    stream = prices.slice(first)
+    if not observed.all():
+        stream = stream.set(pl.Series(~observed), None)
+    risky_seed = False
+    if presma:
+        window = values[first - length + 1 : first + 1]
+        seed = mean(map(Fraction.from_float, map(float, window)))
+        risky_seed = bool(_magnitude_hazard(window).any())
+        stream = pl.Series([float(seed)], dtype=pl.Float64).append(stream.slice(1))
+    else:
+        seed = Fraction.from_float(float(observations[0]))
+
+    candidate = stream.ewm_mean(span=length, adjust=True, min_samples=1, ignore_nulls=True).forward_fill()
+    candidates = candidate.to_numpy()
+    if risky_seed:
+        trigger = 0
+    else:
+        hazards = observed & (_magnitude_hazard(observations) | _magnitude_hazard(candidates))
+        trigger = int(hazards.argmax()) if hazards.any() else len(observations)
+
+    # Comparing each price against the previous published mean lets the
+    # ordinary one-sign batch skip the scalar uncertainty scan.
+    if trigger > 1:
+        previous, fresh = candidates[: trigger - 1], observations[1:trigger]
+        opposing = ((previous < 0) & (fresh > 0)) | ((previous > 0) & (fresh < 0))
+        if (observed[1:trigger] & opposing).any():
+            rounded = float(seed)
+            error = ulp(rounded) / 2 if presma and Fraction.from_float(rounded) != seed else 0.0
+            trigger = _cancellation_trigger(observations[:trigger], candidates[:trigger], length, error)
+
+    if trigger < len(observations):
+        suffix = _stable_suffix(observations, seed, length, trigger)
+        candidate = candidate.head(trigger).append(pl.Series(suffix))
+    if first:
+        prefix = pl.repeat(nan, first, dtype=pl.Float64, eager=True)
+        candidate = prefix.append(candidate)
+    return candidate
+
+
+def _adjusted_ema(close: pl.Expr, length: int, presma: bool) -> pl.Expr:
+    prices = close.cast(pl.Float64)
+    if length == 1:
+        return pl.when(prices.is_finite()).then(prices).forward_fill().fill_null(nan)
+
+    def compute(batch: pl.Series) -> pl.Series:
+        return _adjusted_batch(batch, length, presma)
+
+    return prices.map_batches(compute, return_dtype=pl.Float64, is_elementwise=False)
+
+
 def ema(
     close: IntoExpr,
     length: int = 10,
@@ -86,13 +251,17 @@ def ema(
     Args:
         close: Column name or pl.Expr for 'close' prices
         length: Span period for EMA calculation. Default: 10
-        talib: If True and TA-Lib is installed, uses TA-Lib. Default: True
-        presma: If True, uses SMA for initial value like TA-Lib. Default: True
-        adjust: Adjust the decay (not used, for API compat). Default: False
+        talib: Use TA-Lib for eligible recursive, SMA-seeded EMA. Default: True
+        presma: Seed with an SMA. Adjusted mode waits for the first complete
+            finite window. When False, start at the first observed price. Default: True
+        adjust: Normalize exponential weights over observed prices. This mode
+            uses Polars for ordinary data with a stable evaluation when needed
+            and carries the last output across missing rows. Default: False
         offset: Shift result by N periods. Default: 0
 
     Returns:
-        pl.Expr: EMA expression for lazy evaluation
+        pl.Expr: Float64 EMA. The default name is EMA_<length>. Adjusted
+            output adds _adjust1 and adds _presma0 when presma is False.
     """
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
@@ -102,28 +271,33 @@ def ema(
         return None
 
     _length = v_pos_int(length, "length")
-    _presma = presma
-    _adjust = adjust
-    # TA-Lib EMA always SMA-seeds its warmup (presma=True); only route there for
-    # presma=True so presma=False falls back to native (which honors it).
-    _use_talib = Imports["talib"] and v_talib(talib) and length > 1 and presma
+    suffix = ""
+    if adjust:
+        suffix = "_adjust1" if presma else "_adjust1_presma0"
+        ema_expr = _adjusted_ema(close_expr, _length, presma)
+    else:
+        _presma = presma
+        _adjust = adjust
+        # TA-Lib EMA always SMA-seeds its warmup (presma=True); only route there for
+        # presma=True so presma=False falls back to native (which honors it).
+        _use_talib = Imports["talib"] and v_talib(talib) and length > 1 and presma
 
-    def compute_ema(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(float64)
+        def compute_ema(s: pl.Series) -> pl.Series:
+            arr = s.to_numpy().astype(float64)
 
-        if _use_talib:
-            from talib import EMA as TALIB_EMA
+            if _use_talib:
+                from talib import EMA as TALIB_EMA
 
-            result = TALIB_EMA(arr, timeperiod=_length)
-        else:
-            result = _ema_numba(arr, _length, _presma, _adjust)
+                result = TALIB_EMA(arr, timeperiod=_length)
+            else:
+                result = _ema_numba(arr, _length, _presma, _adjust)
 
-        return pl.Series(result)
+            return pl.Series(result)
 
-    ema_expr = close_expr.map_batches(compute_ema, return_dtype=pl.Float64)
+        ema_expr = close_expr.map_batches(compute_ema, return_dtype=pl.Float64)
 
     # Apply offset
     if offset != 0:
         ema_expr = ema_expr.shift(offset)
 
-    return ema_expr.alias(f"EMA_{length}")
+    return ema_expr.alias(f"EMA_{length}{suffix}")

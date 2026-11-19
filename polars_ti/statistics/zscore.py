@@ -40,7 +40,8 @@ def zscore(
     Calculates Z Score over a rolling period.
     Uses Numba @njit kernel for high performance.
 
-    Z = (close - rolling_mean) / (std * rolling_std)
+    Z = (close - rolling_mean) / (std * rolling_std). The default name is
+    ZS_<length>; other multipliers add a _std token to the name.
 
     Args:
         close: Column name or pl.Expr for 'close' prices
@@ -69,4 +70,5 @@ def zscore(
     if offset != 0:
         result = result.shift(offset)
 
-    return result.alias(f"ZS_{length}")
+    suffix = "" if std == 1.0 else f"_std{repr(float(std)).removesuffix('.0')}"
+    return result.alias(f"ZS_{length}{suffix}")

@@ -416,3 +416,13 @@ implementation consistently: `r` is Pearson correlation, never sklearn's R²,
 and fractional slopes are retained. Invalid/nonfinite/constant-x input raises
 `ValueError`. `utils.combination` uses exact integer `math.comb`; requesting more
 items than available yields zero, and `multichoose` remains supported.
+
+## November 2026 indicator correctness
+
+The November follow-up widens the covered integer OHLC expressions and
+uses nullable TTM and Squeeze observation flags. Causal DPO and common
+nondefault Z-score multipliers use pandas-ta-classic's parameter tokens.
+Local Z-score uses round-trip float names for nearby multipliers. Adjusted
+EMA uses relative finite observation positions, carries the result across
+missing bars and waits for a complete SMA seed when requested.
+[November correctness and migration note](upstream/2026-11-19-indicator-correctness.md)

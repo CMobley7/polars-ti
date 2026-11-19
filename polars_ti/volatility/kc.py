@@ -6,7 +6,14 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import price_difference
 from polars_ti.utils._validate import v_expr
+
+
+def _kc_range(high: pl.Expr, low: pl.Expr, close: pl.Expr, *, tr: bool, talib: bool) -> pl.Expr:
+    from polars_ti.volatility.true_range import true_range
+
+    return true_range(high, low, close, talib=talib) if tr else price_difference(high, low)
 
 
 def kc(
@@ -43,7 +50,6 @@ def kc(
         pl.Expr: Struct with kcl (Lower), kcb (Basis), kcu (Upper) columns
     """
     from polars_ti.ma import ma
-    from polars_ti.volatility.true_range import true_range
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
@@ -54,11 +60,7 @@ def kc(
 
     length = v_pos_int(length, "length")
 
-    # Range: True Range or High-Low (matches Pandas: true_range() if tr else high_low_range())
-    if tr:
-        range_expr = true_range(high_expr, low_expr, close_expr, talib=talib)
-    else:
-        range_expr = high_expr - low_expr
+    range_expr = _kc_range(high_expr, low_expr, close_expr, tr=tr, talib=talib)
 
     # Basis = MA(close) and Band = MA(range) using pl_ma composition.
     # OLD kc never propagated talib to its MAs, so honour talib (default True)

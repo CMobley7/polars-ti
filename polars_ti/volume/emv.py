@@ -6,6 +6,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._math import non_zero_range
+from polars_ti.utils._price import price_average
 from polars_ti.utils._validate import v_expr
 
 
@@ -53,7 +54,7 @@ def emv(
     _drift = drift
     _offset = offset
 
-    midpoint = (high_expr + low_expr) / pl.lit(2.0)
+    midpoint = price_average(high_expr, low_expr, floating_divisor=True)
     distance = midpoint - midpoint.shift(_drift)
     hl_range_safe = non_zero_range(high_expr, low_expr)
     box_ratio = (volume_expr / pl.lit(_divisor)) / hl_range_safe

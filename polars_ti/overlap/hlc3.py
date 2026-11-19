@@ -3,9 +3,9 @@
 # Polars HLC3 Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import c_price_average, price_average
 from polars_ti.utils._validate import v_expr
 
 
@@ -37,32 +37,20 @@ def hlc3(
     if any(x is None for x in [high_expr, low_expr, close_expr]):
         return None
 
-    _use_talib = Imports["talib"] and v_talib(talib)
+    if Imports["talib"] and v_talib(talib):
 
-    if _use_talib:
-
-        def compute_hlc3(struct: pl.Series) -> pl.Series:
+        def compute(prices: pl.Series) -> pl.Series:
             from talib import TYPPRICE
 
-            df = struct.struct.unnest()
-            h = df["_high"].to_numpy().astype(np.float64)
-            l = df["_low"].to_numpy().astype(np.float64)
-            c = df["_close"].to_numpy().astype(np.float64)
-            result = TYPPRICE(h, l, c)
-            return pl.Series(result)
+            return c_price_average(prices, ("_high", "_low", "_close"), TYPPRICE)
 
-        result = pl.struct(
-            [
-                high_expr.alias("_high"),
-                low_expr.alias("_low"),
-                close_expr.alias("_close"),
-            ]
-        ).map_batches(compute_hlc3, return_dtype=pl.Float64)
+        hlc3_expr = pl.struct(high_expr.alias("_high"), low_expr.alias("_low"), close_expr.alias("_close")).map_batches(
+            compute, return_dtype=pl.Float64
+        )
     else:
-        result = (high_expr + low_expr + close_expr) / pl.lit(3.0)
+        hlc3_expr = price_average(high_expr, low_expr, close_expr, floating_divisor=True)
 
-    # Apply offset
     if offset != 0:
-        result = result.shift(offset)
+        hlc3_expr = hlc3_expr.shift(offset)
 
-    return result.alias("HLC3")
+    return hlc3_expr.alias("HLC3")
