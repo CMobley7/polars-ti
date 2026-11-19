@@ -184,6 +184,11 @@ for the full rules and examples.
 | `vwmacd` | 3 | — | Volume Weighted MACD (VWMACD) |
 | `willr` | 1 | ✓ | Williams %R (WILLR) |
 
+`rsi("close", length=3, wilder=True)` publishes `RSI_3_wilder` after
+three consecutive price changes. A run seeded with zero gain and loss
+returns half the scale. The calculation is the same on every installation.
+[Wilder RSI examples](upstream/2026-11-19-wilder-rsi.md)
+
 ## Overlap (44)
 
 | Function | Outputs | TA-Lib | Description |

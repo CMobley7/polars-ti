@@ -2,11 +2,129 @@
 # =============================================================================
 # Polars RSI (Relative Strength Index) Implementation
 # =============================================================================
-import polars as pl
+from math import copysign, frexp, isfinite
+from numbers import Real
+
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._validate import v_expr, v_pos_int
+
+_PRICE_UNIT_SHIFT = 1074
+
+
+def _price_units(price: int | float | None) -> int | None:
+    """Represent a finite price in units of the smallest positive binary64."""
+    if price is None:
+        return None
+    if isinstance(price, int):
+        return price << _PRICE_UNIT_SHIFT
+    if not isfinite(price):
+        return None
+    numerator, denominator = price.as_integer_ratio()
+    return numerator << (_PRICE_UNIT_SHIFT + 1 - denominator.bit_length())
+
+
+def _directional_score(gained: bool, lost: bool, scalar: float) -> float:
+    if gained:
+        return scalar
+    return 0.0 if lost else scalar / 2
+
+
+def _wilder_values(prices: list[int | float | None], length: int, scalar: float) -> list[float]:
+    """Evaluate exact Wilder seeds and bound the error after long recurrences."""
+    result = [np.nan] * len(prices)
+    scale_numerator, scale_denominator = abs(scalar).as_integer_ratio()
+    scale_resolution = _PRICE_UNIT_SHIFT + frexp(scalar)[1] if scalar else 0
+    precision_bits = max(53, scale_resolution) + length.bit_length() + 5
+    fixed_unit = 1 << precision_bits
+    decay_numerator = length - 1
+
+    previous: int | None = None
+    exact_denominator: int | None = 1
+    gain = loss = changes = 0
+    saw_gain = saw_loss = False
+    score = np.nan
+
+    for row, price in enumerate(prices):
+        units = _price_units(price)
+        if units is None:
+            previous = None
+            exact_denominator = 1
+            gain = loss = changes = 0
+            saw_gain = saw_loss = False
+            score = np.nan
+            continue
+        if previous is None:
+            previous = units
+            continue
+
+        change = units - previous
+        previous = units
+        if length == 1:
+            result[row] = _directional_score(change > 0, change < 0, scalar)
+            continue
+
+        rise, fall = max(change, 0), max(-change, 0)
+        saw_gain = saw_gain or rise > 0
+        saw_loss = saw_loss or fall > 0
+        seeding = changes < length
+        if seeding:
+            gain += rise
+            loss += fall
+            changes += 1
+            if changes < length:
+                continue
+        elif exact_denominator is None:
+            gain = (decay_numerator * gain) // length + (rise << precision_bits)
+            loss = (decay_numerator * loss) // length + (fall << precision_bits)
+        else:
+            exact_denominator *= length
+            gain = decay_numerator * gain + rise * exact_denominator
+            loss = decay_numerator * loss + fall * exact_denominator
+
+        # A flat after seeding ages both components while retaining the last score bits.
+        if seeding or change:
+            if saw_gain and saw_loss:
+                # The common state denominator cancels before the single Float64 rounding.
+                magnitude = (scale_numerator * gain) / (scale_denominator * (gain + loss))
+                score = copysign(magnitude, scalar)
+            else:
+                score = _directional_score(saw_gain, saw_loss, scalar)
+        result[row] = score
+
+        # Publish the crossing row exactly. Subsequently each component's error
+        # stays below length / fixed_unit in original price units under Wilder decay.
+        if exact_denominator is not None and exact_denominator > fixed_unit:
+            gain = (gain << precision_bits) // exact_denominator
+            loss = (loss << precision_bits) // exact_denominator
+            exact_denominator = None
+
+    return result
+
+
+def _wilder_scale(scalar: float) -> float:
+    if isinstance(scalar, (bool, np.bool_, np.timedelta64)) or not isinstance(scalar, Real):
+        raise TypeError("Wilder RSI scalar must be a real number")
+    try:
+        scale = float(scalar)
+    except OverflowError as error:
+        raise ValueError("Wilder RSI scalar must be finite in Float64") from error
+    if not isfinite(scale):
+        raise ValueError("Wilder RSI scalar must be finite in Float64")
+    return scale
+
+
+def _wilder_expr(close: pl.Expr, length: int, scalar: float) -> pl.Expr:
+    def compute_wilder(prices: pl.Series) -> pl.Series:
+        if length >= len(prices):
+            return pl.Series([np.nan] * len(prices), dtype=pl.Float64)
+        integral = prices.dtype.is_integer() and prices.dtype not in (pl.Int128, pl.UInt128)
+        values = prices if integral else prices.cast(pl.Float64)
+        return pl.Series(_wilder_values(values.to_list(), length, scalar), dtype=pl.Float64)
+
+    return close.map_batches(compute_wilder, return_dtype=pl.Float64, is_elementwise=False)
 
 
 def rsi(
@@ -16,6 +134,8 @@ def rsi(
     mamode: str = "rma",
     talib: bool = True,
     offset: int = 0,
+    *,
+    wilder: bool = False,
 ) -> PlExpr:
     """Polars: Relative Strength Index (RSI)
 
@@ -24,25 +144,55 @@ def rsi(
 
     RSI = scalar * avg_gain / (avg_gain + |avg_loss|)
 
+    Wilder mode seeds after length consecutive changes and starts a new run
+    after any unavailable price. A seeded run with zero gain and loss
+    returns half the scale. Missing and warmup rows are Float64 NaN.
+
     Args:
         close: Column name or pl.Expr for 'close' prices
         length: Period. Default: 14
-        scalar: Magnification (typically 100). Default: 100
+        scalar: Magnification (typically 100). In Wilder mode, a real number
+            that converts to finite Float64. Default: 100
         mamode: MA type for smoothing. Default: 'rma'
         talib: If True and TA-Lib installed, use TA-Lib. Default: True
         offset: Shift result by N periods. Default: 0
+        wilder: Select seeded Wilder smoothing with mamode="rma" on all
+            installations. Default: False
 
     Returns:
-        pl.Expr: RSI expression
+        pl.Expr: RSI expression. Wilder names add _wilder, with a _scalar
+            token for a nondefault scale.
+
+    Raises:
+        TypeError: If wilder is not boolean, or the opt-in smoother or scale
+            has the wrong type.
+        ValueError: If an opt-in period, scale or smoother is invalid.
     """
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
     from polars_ti.ma import ma
 
+    if not isinstance(wilder, (bool, np.bool_)):
+        raise TypeError("RSI wilder must be a boolean")
     close_expr = v_expr(close)
 
     if close_expr is None:
         return None
+
+    if wilder:
+        if not isinstance(mamode, str):
+            raise TypeError("Wilder RSI mamode must be a string")
+        if mamode.lower() != "rma":
+            raise ValueError('Wilder RSI requires mamode="rma"')
+        if isinstance(length, np.timedelta64):
+            raise ValueError(f"Wilder RSI length requires a positive count, got {length!r}")
+        period = v_pos_int(length, "length")
+        scale = _wilder_scale(scalar)
+        result = _wilder_expr(close_expr, period, scale)
+        if offset != 0:
+            result = result.shift(offset)
+        suffix = "" if scale == 100.0 else f"_scalar{repr(scale).removesuffix('.0')}"
+        return result.alias(f"RSI_{period}_wilder{suffix}")
 
     _mamode = mamode.lower() if isinstance(mamode, str) else "rma"
     # TA-Lib's RSI is fixed to Wilder (rma) smoothing and emits a 0-100 index;
