@@ -18,7 +18,6 @@ type Leaf = tuple[str, str | None]
 ACCELERATED_RESIDUALS: set[Leaf] = {
     ("ALPHAT_14_1_50", "ALPHAT_14_1_50"),
     ("ALPHAT_14_1_50", "ALPHATl_14_1_50_2"),
-    ("COPC_11_14_10", None),
     ("DEC_1", None),
     ("DRAWDOWN", "DD"),
     ("EFI_13", None),
@@ -29,7 +28,6 @@ ACCELERATED_RESIDUALS: set[Leaf] = {
     ("INVFISHERs_1.0", None),
     ("PSL_12", None),
     ("PVR", None),
-    ("PVT", None),
     ("QS_10", None),
     ("RMI_14_5", None),
     ("SMC_14_50_20_5", "SMCbi_14_50_20_5"),
@@ -60,16 +58,9 @@ DEFAULT_ROUTE_RESIDUALS: set[Leaf] = {
     ("OBV_min_2", None),
     ("OBVe_12", None),
     ("OBVe_4", None),
-    ("ROCP_10", None),
-    ("ROC_10", None),
     ("RSI_14", None),
     ("UO_7_14_28", None),
     ("WILLR_14", None),
-}
-
-NATIVE_ONLY_RESIDUALS: set[Leaf] = {
-    ("KST_10_15_20_30_10_10_10_15_9", "KST_10_15_20_30_10_10_10_15"),
-    ("KST_10_15_20_30_10_10_10_15_9", "KSTs_9"),
 }
 
 EXPECTED_NAN_MASKS: dict[Leaf, tuple[int, int]] = {
@@ -127,7 +118,6 @@ def test_closed_integer_price_study(requested: bool) -> None:
     observed, promoted = (
         frame.ti.study(ti.AllStudy, errors="ignore", talib=requested) for frame in (source, reference)
     )
-    native = not Imports["talib"]
     for frame in (source, reference):
         with warnings.catch_warnings(record=True) as records:
             warnings.simplefilter("always")
@@ -186,9 +176,7 @@ def test_closed_integer_price_study(requested: bool) -> None:
     residuals = ACCELERATED_RESIDUALS.copy()
     if not requested:
         residuals |= DEFAULT_ROUTE_RESIDUALS
-    if native:
-        residuals |= NATIVE_ONLY_RESIDUALS
-    expected_counts = (25, 35) if requested else (37, 48) if native else (36, 46)
+    expected_counts = (23, 33) if requested else (32, 42)
     print(f"Polars {pl.__version__}, TA-Lib installed {Imports['talib']}, requested {requested}")
     print("Finite residuals", numerics)
     print("NaN masks", nan_masks)

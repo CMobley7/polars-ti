@@ -200,6 +200,28 @@ def c_period(
     return default if effective == _C_DEFAULT_PERIOD and default is not None else effective
 
 
+def c_wide_return(
+    prices: pl.Series, length: int, compute: Callable[..., NDArray[np.float64]], *, percentage: bool = False
+) -> NDArray[np.float64]:
+    """Apply the selected C return conventions to exact wide integer differences."""
+    length = c_period(length, compute, 1)
+    frame = prices.to_frame("price")
+    start = c_first_row(frame, "price")
+    output = np.full(len(frame), _NAN)
+    if len(frame) - start <= length:
+        return output
+
+    current = pl.col("price")
+    lagged = current.shift(length)
+    ratio = price_difference(current, lagged) / lagged
+    if percentage:
+        # C ROC starts from a quotient of one on equal prices, yielding +0.
+        ratio = pl.when(current == lagged).then(0.0).otherwise(ratio * 100.0)
+    result = pl.when(lagged == 0).then(0.0).otherwise(ratio)
+    output[start:] = c_price_result(frame.slice(start), result).to_numpy()
+    return output
+
+
 def c_rolling_midpoint(frame: pl.DataFrame, high: str, low: str, length: int) -> pl.Series:
     """Evaluate rolling extrema on original values using the C route's gap rules."""
     source = as_c_prices(frame, (high, low))

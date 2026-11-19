@@ -86,9 +86,9 @@ A reproducible AllStudy comparison uses 300 rows of a repeated six-bar Int8
 OHLC corpus with Int64 unit volume, then changes only OHLC to Float64. Each
 configuration has the same 288 ordered indicator columns and 418 ordered
 scalar/struct fields on both inputs. Seven indicators require other inputs or
-specifications on this corpus. The jointly finite residual identities are
-closed over the following counts. The comparison is specific to this corpus
-and the indicated routing.
+specifications on this corpus. The table records the jointly finite residual
+counts after the original November 19 pass. The comparison is specific to
+this corpus and the indicated routing.
 
 | Study routing | Previously differing outers including masks | Remaining finite outers / fields | Availability-only outers |
 | --- | ---: | ---: | ---: |
@@ -115,6 +115,40 @@ Series range helper keeps its batch-wide epsilon rule. Native Doji, HA and
 pivots already convert prices before their own arithmetic. Volume products
 and sign-only updates are separate source leads where they lack a reproduced
 case on the checked corpus.
+
+### November 19 follow-up on ROC and its consumers
+
+Native ROC and ROCP subtract eligible signed and unsigned 8- to 64-bit
+prices in Int128 before converting the difference for division. ROC scales
+the integer-price ratio after division. For example, UInt8 closes `[200, 100]`
+give `[null, -50.0]` in `ROC_1` and `[null, -0.5]` in `ROCP_1`. Floating,
+Decimal and excluded 128-bit inputs retain the historical native operators.
+
+The accelerated routes also preserve one-unit changes in Int64 and UInt64
+prices. They retain TA-Lib's warmup and zero-denominator conventions, and
+ROC applies the historical `scalar / 100.0` rescale. Other accelerated
+dtypes still use the installed TA-Lib calculation. A final offset pads
+either return with Polars nulls.
+
+PVT, KST and Coppock inherit the corrected rates. NVI now compares original
+integer volumes on adjacent bars. Its eligible integer close factor divides
+the current close by its lag directly. On Int64 closes `[2**62, 1]` and
+falling volumes `[2, 1]`, this retains the factor and gives `1000 / 2**62`
+in the second row. The checked CRSI discrepancy comes from its independent
+calculation and remains in the catalog.
+
+| Study routing | Finite outer / field residuals before | Finite outer / field residuals after |
+| --- | ---: | ---: |
+| No TA-Lib installed | 37 / 48 | 32 / 42 |
+| TA-Lib installed, default Study | 36 / 46 | 32 / 42 |
+| TA-Lib installed, explicit `talib=True` | 25 / 35 | 23 / 33 |
+
+All configurations clear the `COPC_11_14_10` and `PVT` residuals. Both
+default routes clear `ROC_10` and `ROCP_10`. The true-native route also
+clears both fields of `KST_10_15_20_30_10_10_10_15_9`. NVI already agreed
+on the unit-volume corpus. The same ordered 288 columns and 418 fields,
+seven missing specifications, nine dtype pairs, and two NaN-mask-only
+paths verify the scope of the comparison.
 
 ## Nullable observations
 
