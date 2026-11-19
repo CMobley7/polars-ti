@@ -222,15 +222,19 @@ def c_wide_return(
     return output
 
 
-def c_rolling_midpoint(frame: pl.DataFrame, high: str, low: str, length: int) -> pl.Series:
+def c_rolling_midpoint(
+    frame: pl.DataFrame, high: str, low: str, length: int, *, exact_derived: bool = False
+) -> pl.Series:
     """Evaluate rolling extrema on original values using the C route's gap rules."""
-    source = as_c_prices(frame, (high, low))
+    source = frame if exact_derived else as_c_prices(frame, (high, low))
     start = c_first_row(source, high, low)
     active = source.slice(start).with_columns(pl.int_range(pl.len()).alias("_position"))
     position = pl.col("_position")
     block = position // length
     end_of_block = position % length == length - 1
-    high_expr, low_expr = pl.col(high).fill_nan(None), pl.col(low).fill_nan(None)
+    high_expr, low_expr = pl.col(high), pl.col(low)
+    if not exact_derived:
+        high_expr, low_expr = high_expr.fill_nan(None), low_expr.fill_nan(None)
 
     def extrema(price: pl.Expr, *, maximum: bool) -> pl.Expr:
         # C scans each block from either end. A missing initial incumbent
@@ -243,5 +247,7 @@ def c_rolling_midpoint(frame: pl.DataFrame, high: str, low: str, length: int) ->
         better = prefix > prior if maximum else prefix < prior
         return pl.when(~end_of_block & better).then(prefix).otherwise(prior)
 
-    result = price_average(extrema(high_expr, maximum=True), extrema(low_expr, maximum=False))
+    highest, lowest = extrema(high_expr, maximum=True), extrema(low_expr, maximum=False)
+    # The two corrected derived terms together still fit signed Int128.
+    result = (highest + lowest) / 2 if exact_derived else price_average(highest, lowest)
     return pl.Series([_NAN] * start, dtype=pl.Float64).append(c_price_result(active, result))

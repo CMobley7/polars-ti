@@ -5,6 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
 
 
@@ -39,7 +41,11 @@ def er(
     abs_volatility_rsum = abs_volatility.rolling_sum(window_size=length)
 
     # ER = net change / total volatility
-    er_expr = abs_diff / abs_volatility_rsum
+    eligible = integral_prices(close_expr)
+    wide = movement_integer(close_expr, eligible)
+    distance = (wide - wide.shift(length)).abs()
+    path = (wide - wide.shift(drift)).abs().rolling_sum(window_size=length)
+    er_expr = movement_result(eligible, distance / path, abs_diff / abs_volatility_rsum)
 
     if offset != 0:
         er_expr = er_expr.shift(offset)

@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._derived_ma import derived_moving_average
 from polars_ti.utils._validate import v_expr
 
 
@@ -32,13 +33,10 @@ def qstick(
     Returns:
         pl.Expr: QStick expression
     """
-    from polars_ti.ma import ma
-
     open_expr = v_expr(open_)
     close_expr = v_expr(close)
 
-    diff_expr = close_expr - open_expr
-    result = ma(mamode, diff_expr, length=length, talib=False)
+    result = derived_moving_average(close_expr, open_expr, 1, mamode, length, talib=False)
 
     if offset != 0:
         result = result.shift(offset)

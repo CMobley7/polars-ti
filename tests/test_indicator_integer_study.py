@@ -18,17 +18,8 @@ type Leaf = tuple[str, str | None]
 ACCELERATED_RESIDUALS: set[Leaf] = {
     ("ALPHAT_14_1_50", "ALPHAT_14_1_50"),
     ("ALPHAT_14_1_50", "ALPHATl_14_1_50_2"),
-    ("DEC_1", None),
     ("DRAWDOWN", "DD"),
     ("EFI_13", None),
-    ("ER_10", None),
-    ("IMI_14", None),
-    ("INC_1", None),
-    ("INVFISHER_1.0", None),
-    ("INVFISHERs_1.0", None),
-    ("PSL_12", None),
-    ("PVR", None),
-    ("QS_10", None),
     ("RMI_14_5", None),
     ("SMC_14_50_20_5", "SMCbi_14_50_20_5"),
     ("SMC_14_50_20_5", "SMCbp_14_50_20_5"),
@@ -46,9 +37,6 @@ ACCELERATED_RESIDUALS: set[Leaf] = {
     ("TSIs_13_25_13", None),
     ("TSV_18_10", None),
     ("TSVs_18_10", None),
-    ("UI_14", None),
-    ("VHF_28", None),
-    ("ZL_EMA_10", None),
 }
 
 DEFAULT_ROUTE_RESIDUALS: set[Leaf] = {
@@ -64,7 +52,6 @@ DEFAULT_ROUTE_RESIDUALS: set[Leaf] = {
 }
 
 EXPECTED_NAN_MASKS: dict[Leaf, tuple[int, int]] = {
-    ("CHOP_14_1_100.0", None): (286, 0),
     ("TSVr_18_10", None): (0, 273),
 }
 EXPECTED_DTYPE_PAIRS: dict[Leaf, tuple[pl.DataType, pl.DataType]] = {
@@ -176,7 +163,7 @@ def test_closed_integer_price_study(requested: bool) -> None:
     residuals = ACCELERATED_RESIDUALS.copy()
     if not requested:
         residuals |= DEFAULT_ROUTE_RESIDUALS
-    expected_counts = (23, 33) if requested else (32, 42)
+    expected_counts = (11, 21) if requested else (20, 30)
     print(f"Polars {pl.__version__}, TA-Lib installed {Imports['talib']}, requested {requested}")
     print("Finite residuals", numerics)
     print("NaN masks", nan_masks)

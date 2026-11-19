@@ -5,6 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
 
 
@@ -47,16 +49,20 @@ def chop(
     low_expr = v_expr(low)
     close_expr = v_expr(close)
 
-    diff = high_expr.rolling_max(window_size=length) - low_expr.rolling_min(window_size=length)
+    highest = high_expr.rolling_max(window_size=length)
+    lowest = low_expr.rolling_min(window_size=length)
+    eligible = integral_prices(high_expr, low_expr)
+    width = movement_integer(highest, eligible) - movement_integer(lowest, eligible)
+    log_width = movement_result(eligible, width.cast(pl.Float64).log(), (highest - lowest).log())
     atr_expr = atr(high_expr, low_expr, close_expr, length=atr_length, talib=talib)
     atr_sum = atr_expr.rolling_sum(window_size=length)
 
     if ln:
-        chop_expr = scalar * (atr_sum.log() - diff.log()) / pl.lit(length).cast(pl.Float64).log()
+        chop_expr = scalar * (atr_sum.log() - log_width) / pl.lit(length).cast(pl.Float64).log()
     else:
         chop_expr = (
             scalar
-            * (atr_sum.log() / pl.lit(10.0).log() - diff.log() / pl.lit(10.0).log())
+            * (atr_sum.log() / pl.lit(10.0).log() - log_width / pl.lit(10.0).log())
             / (pl.lit(length).cast(pl.Float64).log() / pl.lit(10.0).log())
         )
 

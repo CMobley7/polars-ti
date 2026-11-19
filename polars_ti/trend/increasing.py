@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import direction
 from polars_ti.utils._validate import v_expr
 
 
@@ -38,27 +39,8 @@ def increasing(
     if close_expr is None:
         return None
 
-    # Apply percent threshold if specified
-    if percent is not None and percent > 0:
-        close_adj = (1 + 0.01 * percent) * close_expr
-    else:
-        close_adj = close_expr
-
-    if strict:
-        # Strict mode: check each step is increasing
-        # Start with first comparison
-        result = close_expr > close_adj.shift(drift)
-        if length >= 3:
-            adjacent = (close_expr > close_adj.shift(1)).fill_null(False)
-            all_steps = adjacent.cast(pl.Int8).rolling_min(window_size=length - 2, min_samples=length - 2)
-            result = result & all_steps.shift(2 - drift).cast(pl.Boolean)
-        result = result.fill_null(False)
-    else:
-        # Non-strict: just check if diff over length is positive.
-        # Guard against Polars treating ``NaN > 0`` as True (and warmup nulls):
-        # a NaN/null diff is "not increasing" -> False/0, matching pandas.
-        diff = close_adj.diff(length)
-        result = (diff > 0) & diff.is_not_nan() & diff.is_not_null()
+    factor = 1 + 0.01 * percent if percent is not None and percent > 0 else None
+    result = direction(close_expr, length, strict, drift, factor, rising=True)
 
     if asint:
         result = result.cast(pl.Int64)

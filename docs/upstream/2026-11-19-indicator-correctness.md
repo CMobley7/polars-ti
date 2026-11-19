@@ -150,6 +150,46 @@ on the unit-volume corpus. The same ordered 288 columns and 418 fields,
 seven missing specifications, nine dtype pairs, and two NaN-mask-only
 paths verify the scope of the comparison.
 
+### November 19 follow-up on price movement and direction
+
+IMI, ER and VHF retain exact integer movement through their window sums.
+CHOP takes the logarithm after subtracting the original rolling extrema.
+UI widens the peak drawdown on eligible integer inputs and keeps the
+multiply, divide and square order, including underflow at tiny scales. At
+finite scales with magnitude above 2⁴⁰⁰, it can normalize by a power of two
+to recover an overflowing result while preserving finite results from the
+ordinary order. The Everget variant keeps its extra division and its
+backend's availability. Inverse Fisher centers the integer input before
+division. Small finite remapped arguments use a stable transform, with the
+historical exponential behavior at zero, large values and nonfinite values.
+
+Increasing, decreasing, PSL and PVR compare original eligible integer
+values. Strict percentage tests compare against the exact binary64 factor.
+The run signals inherit those direction comparisons. For example, the move
+from 127 to −128 on Int8 is a decrease, including when the underlying
+fixed-width difference would appear positive.
+
+QStick and ZLMA form exact terms from 8- through 32-bit integer prices for
+all 17 registered moving averages. With eligible 64-bit prices, SMA,
+MIDPOINT, EMA, WMA, SWMA and TRIMA also keep the terms through the reduction.
+The wide EMA keeps an independent bounded rational register, so a rounded
+public value cannot erase a later cancellation. The established backend
+seeds, masks and period validation apply. Wide derived terms for DEMA,
+FWMA, HMA, LINREG, PWMA, RMA, SINWMA, SSF, T3, TEMA and VIDYA remain on their
+historical paths pending a review of those eleven modes.
+
+| Study routing | Finite outer / field residuals after ROC | Finite outer / field residuals after movement |
+| --- | ---: | ---: |
+| No TA-Lib installed | 32 / 42 | 20 / 30 |
+| TA-Lib installed, default Study | 32 / 42 | 20 / 30 |
+| TA-Lib installed, explicit `talib=True` | 23 / 33 | 11 / 21 |
+
+All routes clear the twelve scalar residuals for ZLMA, QStick, IMI, ER,
+VHF, UI, both Inverse Fisher outputs, increasing, decreasing, PSL and PVR.
+CHOP's 286-row NaN-mask disparity clears. The TSV ratio retains its
+NaN-mask difference. The comparison retains the ordered outputs, nine
+dtype pairs and seven missing specifications recorded above.
+
 ## Nullable observations
 
 TTM Trend returns an Int32 scalar. A complete current-inclusive high/low

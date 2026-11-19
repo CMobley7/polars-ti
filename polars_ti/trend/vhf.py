@@ -5,6 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
 
 
@@ -36,7 +38,10 @@ def vhf(
     diff_abs = close_expr.diff(drift).abs()
     diff_sum = diff_abs.rolling_sum(window_size=length)
 
-    vhf_expr = (hcp - lcp).abs() / diff_sum
+    eligible = integral_prices(close_expr)
+    span = (movement_integer(hcp, eligible) - movement_integer(lcp, eligible)).abs()
+    path = movement_integer(close_expr, eligible).diff(drift).abs().rolling_sum(window_size=length)
+    vhf_expr = movement_result(eligible, span / path, (hcp - lcp).abs() / diff_sum)
 
     if offset != 0:
         vhf_expr = vhf_expr.shift(offset)

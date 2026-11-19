@@ -5,6 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import movement_integer
+from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
 
 
@@ -57,15 +59,20 @@ def psl(
         # sign(close - open): positive = +1, negative/zero = 0 after clipping
         valid = valid & open_expr.is_finite()
         diff = (close_expr - open_expr).sign()
+        previous = open_expr
+        eligible = integral_prices(close_expr, open_expr)
     else:
         # sign(close.diff(drift))
         diff = close_expr.diff(drift).sign()
+        previous = close_expr.shift(drift)
+        eligible = integral_prices(close_expr)
 
     # Fill NaN with 0, then clip to count only positive (rising) periods
     diff = diff.fill_nan(0.0).fill_null(0.0)
-    # When diff <= 0, set to 0; when diff > 0, keep as 1
+    exact = movement_integer(close_expr, eligible) > movement_integer(previous, eligible)
+    rising = pl.when(eligible).then(exact).otherwise(diff > 0)
     started = valid.fill_null(False).cum_max()
-    diff = pl.when(started).then(pl.when(diff > 0).then(1.0).otherwise(0.0)).otherwise(None)
+    diff = pl.when(started).then(pl.when(rising).then(1.0).otherwise(0.0)).otherwise(None)
 
     # PSL = scalar * rolling_sum(diff) / length
     psl = scalar * diff.rolling_sum(length) / length

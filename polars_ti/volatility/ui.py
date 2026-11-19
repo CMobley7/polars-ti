@@ -2,10 +2,25 @@
 # =============================================================================
 # Polars UI Implementation (Pure Composition)
 # =============================================================================
+from math import frexp, isfinite, ldexp
+from numbers import Real
+
 import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
+
+
+def _ulcer_rms(squares: pl.Expr, length: int, everget: bool) -> pl.Expr:
+    if everget:
+        from polars_ti.overlap.sma import sma
+
+        reduced = sma(squares, length=length)
+    else:
+        reduced = squares.rolling_sum(window_size=length, min_samples=length)
+    return (reduced / pl.lit(length)).sqrt()
 
 
 def ui(
@@ -35,8 +50,6 @@ def ui(
     Returns:
         pl.Expr: UI expression
     """
-    from polars_ti.overlap.sma import sma
-
     close_expr = v_expr(close)
 
     if close_expr is None:
@@ -49,16 +62,26 @@ def ui(
 
     # Downside = scalar * (close - highest) / highest
     downside = pl.lit(scalar) * (close_expr - highest_close) / highest_close
-    d2 = downside * downside
+    eligible = integral_prices(close_expr)
+    peak = movement_integer(highest_close, eligible)
+    difference = (movement_integer(close_expr, eligible) - peak).cast(pl.Float64)
+    exact = pl.lit(scalar) * difference / peak
+    squares = movement_result(eligible, exact * exact, downside * downside)
+    result = _ulcer_rms(squares, length, everget)
 
-    # Everget uses SMA instead of SUM
-    if everget:
-        _ui = sma(d2, length=length)
-    else:
-        _ui = d2.rolling_sum(window_size=length, min_samples=length)
-
-    # UI = sqrt(_ui / length)
-    result = (_ui / pl.lit(length)).sqrt()
+    scale = float(scalar) if isinstance(scalar, Real) else float("nan")
+    # Eligible differences and nonsingular ratios are bounded by 2**64.
+    # Below this threshold their scaled squares leave ample room for the sum.
+    if isfinite(scale) and abs(scale) > 2.0**400:
+        mantissa, exponent = frexp(scale)
+        normalized = pl.lit(mantissa) * difference / peak
+        adjusted = _ulcer_rms(normalized * normalized, length, everget)
+        if exponent == 1024:
+            adjusted = adjusted * 2.0
+            exponent -= 1
+        adjusted = adjusted * ldexp(1.0, exponent)
+        # Preserve finite results from the ordinary multiply/divide/square order.
+        result = movement_result(eligible & result.is_not_null() & ~result.is_finite(), adjusted, result)
 
     # Apply offset
     if offset != 0:

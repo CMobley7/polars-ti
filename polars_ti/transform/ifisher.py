@@ -5,6 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
 
 
@@ -54,7 +56,16 @@ def ifisher(
 
     # Inverse Fisher Transform: y = (exp(amp*x) - 1) / (exp(amp*x) + 1)
     amped = (x * amp).exp()
-    result = (amped - 1) / (amped + 1)
+    legacy = (amped - 1) / (amped + 1)
+    eligible = integral_prices(close_expr) & ~all_in_range
+    wide = movement_integer(close_expr, eligible)
+    minimum, maximum = wide.min(), wide.max()
+    centered = (2 * wide - minimum - maximum) / (maximum - minimum)
+    argument = centered * amp
+    exp = argument.exp()
+    small = argument.is_finite() & (argument.abs() <= 0.5) & (argument != 0)
+    exact = pl.when(small).then((argument / 2).tanh()).otherwise((exp - 1) / (exp + 1))
+    result = movement_result(eligible, exact, legacy)
 
     # OLD applies BOTH offset and signal_offset to BOTH lines, so the main and
     # signal series are identical (preserved for parity).

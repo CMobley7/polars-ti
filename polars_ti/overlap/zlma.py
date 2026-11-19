@@ -5,8 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._derived_ma import derived_moving_average
 from polars_ti.utils._validate import v_expr, v_pos_int
-from polars_ti.ma import ma
 
 
 def zlma(
@@ -66,10 +66,7 @@ def zlma(
 
     # Calculate lag and zero-lag adjusted series
     lag = int(0.5 * (length - 1))
-    close_zl = 2 * close_expr - close_expr.shift(lag)
-
-    # Apply MA using pl_ma - handles ALL mamodes!
-    result = ma(name=_mamode, source=close_zl, length=length, talib=talib)
+    result = derived_moving_average(close_expr, close_expr.shift(lag), 2, _mamode, length, talib)
 
     if offset != 0:
         result = result.shift(offset)
