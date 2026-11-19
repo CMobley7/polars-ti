@@ -27,6 +27,7 @@ def bbands(
     trailing standard deviation of raw closes about their arithmetic mean.
     Direct TA-Lib BBANDS aligns its fields to a joint lookback. Native
     composition exposes the selected center as soon as it is available.
+    Non-SMA centers reject NumPy durations for length and ddof.
 
     Sources:
         https://www.tradingview.com/wiki/Bollinger_Bands_(BB)
@@ -49,8 +50,9 @@ def bbands(
 
     Raises:
         TypeError: If mamode is not a string.
-        ValueError: If mamode is unsupported on the selected route or a
-            non-SMA native variant has an invalid length or ddof.
+        ValueError: If mamode is unsupported on the selected route, a non-SMA
+            center receives a duration for length or ddof, or a non-SMA
+            native variant receives an invalid length or ddof.
     """
     from polars_ti.ma import _oscillator_ma_type, ma
     from polars_ti.overlap.sma import sma
@@ -62,6 +64,12 @@ def bbands(
 
     if close_expr is None:
         return None
+
+    if mode != "sma":
+        if isinstance(length, np.timedelta64):
+            raise ValueError(f"BBANDS length requires a row count, got {length!r}")
+        if isinstance(ddof, np.timedelta64):
+            raise ValueError(f"BBANDS ddof requires a count, got {ddof!r}")
 
     use_talib = Imports["talib"] and v_talib(talib) and ddof == 0
     props = f"_{length}_{std}"

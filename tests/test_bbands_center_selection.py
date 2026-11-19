@@ -184,6 +184,50 @@ def test_new_native_centers_validate_ddof(ddof: int | float) -> None:
         ti.bbands("close", ddof=ddof, talib=False, mamode="ema")
 
 
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize(
+    "mode,option,duration",
+    [
+        ("EmA", "ddof", np.timedelta64(0, "ns")),
+        ("EmA", "ddof", np.timedelta64(1, "ns")),
+        ("EmA", "length", np.timedelta64(3, "ns")),
+        ("EmA", "ddof", np.timedelta64(1, "D")),
+        ("EmA", "length", np.timedelta64("NaT", "ns")),
+        ("rma", "length", np.timedelta64(3, "ns")),
+        ("kama", "ddof", np.timedelta64(1, "ns")),
+    ],
+)
+def test_non_sma_rejects_durations_at_construction(
+    mode: str, option: str, duration: np.timedelta64, requested: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if Imports["talib"]:
+        import talib
+
+        def fail_if_called(*args: NDArray[np.float64] | int | float) -> None:
+            pytest.fail("A duration option reached TA-Lib BBANDS")
+
+        monkeypatch.setattr(talib, "BBANDS", fail_if_called)
+
+    options = {"length": 3, "ddof": 0, option: duration}
+    with pytest.raises(ValueError, match=rf"\b{option}\b"):
+        ti.bbands("close", mamode=mode, talib=requested, **options)
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("length", [np.int32(3), np.uint64(3)])
+@pytest.mark.parametrize("ddof,props", [(np.int64(0), "_3_2.0_maema"), (np.uint8(1), "_3_2.0_maema_ddof1")])
+def test_non_sma_accepts_genuine_numpy_integer_options(
+    length: np.signedinteger | np.unsignedinteger,
+    ddof: np.signedinteger | np.unsignedinteger,
+    props: str,
+    requested: bool,
+) -> None:
+    frame = pl.DataFrame({"close": _PRICES})
+    actual = _select(frame, ti.bbands("close", length=length, ddof=ddof, mamode="EMA", talib=requested), props)
+    expected = _select(frame, ti.bbands("close", length=3, ddof=int(ddof), mamode="ema", talib=requested), props)
+    assert actual.equals(expected)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_variant_names_coexist_in_nested_append_flattened_and_study_calls(reverse: bool) -> None:
     frame = pl.DataFrame({"close": _PRICES})
@@ -301,6 +345,42 @@ def test_explicit_SMA_retains_legacy_positional_arguments_and_field_names(reques
     result = _select(frame, current, "_3_2")
     legacy = frame.select(ti.bbands("close", 3, 2, ddof, requested, -1)).to_series()
     assert result.equals(legacy)
+
+
+@pytest.mark.parametrize("mode", [None, "SmA"])
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize(
+    "option,duration,props",
+    [
+        ("ddof", np.timedelta64(0, "ns"), "_3_2.0"),
+        ("length", np.timedelta64(3, "ns"), "_3 nanoseconds_2.0"),
+        ("ddof", np.timedelta64(1, "ns"), None),
+    ],
+)
+def test_sma_keeps_legacy_duration_option_behavior(
+    mode: str | None, requested: bool, option: str, duration: np.timedelta64, props: str | None
+) -> None:
+    options = {"length": 3, "ddof": 0, option: duration}
+    mode_option = {} if mode is None else {"mamode": mode}
+    if not (requested and Imports["talib"] and props is not None):
+        with pytest.raises(TypeError, match="numpy.timedelta64"):
+            ti.bbands("close", talib=requested, **options, **mode_option)
+        return
+
+    frame = pl.DataFrame({"close": _PRICES})
+    result = _select(frame, ti.bbands("close", talib=requested, **options, **mode_option), props)
+    assert [_mask(leaf) for leaf in _values(result)] == ["xxVVVV"] * 5
+    fields = result.struct.unnest()
+    for row in range(2, len(_PRICES)):
+        window = _PRICES[row - 2 : row + 1]
+        middle = sum(window) / len(window)
+        deviation = 2 * pstdev(window)
+        lower = middle - deviation
+        upper = middle + deviation
+        spread = upper - lower
+        assert fields.row(row) == pytest.approx(
+            (lower, middle, upper, 100 * spread / middle, (window[-1] - lower) / spread)
+        )
 
 
 def test_legacy_SMA_keeps_its_inner_backend_and_flattened_aliases() -> None:
