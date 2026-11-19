@@ -327,6 +327,11 @@ for the full rules and examples.
 | `true_range` | 1 | ✓ | True Range |
 | `ui` | 1 | — | Ulcer Index (UI) |
 
+`bbands(mamode="sma")` selects the center of the Bollinger Bands. The
+width uses the standard deviation of raw closes. See the
+[Bollinger Band center guide](upstream/2026-11-19-bbands-centers.md) for
+backend routing, result names and examples.
+
 ## Volume (25)
 
 | Function | Outputs | TA-Lib | Description |
