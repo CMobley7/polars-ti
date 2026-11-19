@@ -260,6 +260,22 @@ for the full rules and examples.
 | `variance` | 1 | ✓ | Rolling Variance |
 | `zscore` | 1 | — | Rolling Z Score |
 
+Use a keyword-only `ddof=1` for sample Z-scores. Population and sample
+results can coexist in the same select, with names such as `ZS_3` and
+`ZS_3_ddof1`.
+
+```python
+import polars as pl
+import polars_ti as ti
+
+prices = pl.DataFrame({"close": [1.0, 2.0, 3.0]})
+scores = prices.select(ti.zscore("close", 3), ti.zscore("close", 3, ddof=1))
+assert scores["ZS_3_ddof1"][-1] == 1.0
+```
+
+See the [Z-score degrees of freedom note](upstream/2026-11-19-zscore-ddof.md)
+for window masks, offsets and the combined multiplier and degree names.
+
 ## Transform (3)
 
 | Function | Outputs | TA-Lib | Description |
