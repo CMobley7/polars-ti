@@ -47,8 +47,6 @@ DEFAULT_ROUTE_RESIDUALS: set[Leaf] = {
     ("OBVe_12", None),
     ("OBVe_4", None),
     ("RSI_14", None),
-    ("UO_7_14_28", None),
-    ("WILLR_14", None),
 }
 
 EXPECTED_NAN_MASKS: dict[Leaf, tuple[int, int]] = {
@@ -163,7 +161,7 @@ def test_closed_integer_price_study(requested: bool) -> None:
     residuals = ACCELERATED_RESIDUALS.copy()
     if not requested:
         residuals |= DEFAULT_ROUTE_RESIDUALS
-    expected_counts = (11, 21) if requested else (20, 30)
+    expected_counts = (11, 21) if requested else (18, 28)
     print(f"Polars {pl.__version__}, TA-Lib installed {Imports['talib']}, requested {requested}")
     print("Finite residuals", numerics)
     print("NaN masks", nan_masks)

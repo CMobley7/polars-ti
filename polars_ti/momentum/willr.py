@@ -2,11 +2,99 @@
 # =============================================================================
 # Polars WILLR (Williams %R) Implementation
 # =============================================================================
-import polars as pl
+from math import nan
+
 import numpy as np
+import polars as pl
+import polars.selectors as cs
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._price import (
+    as_c_prices,
+    c_block_extrema,
+    c_first_row,
+    c_period,
+    c_price_result,
+    declared_decimal_prices,
+    finite_observation,
+    integral_prices,
+    price_difference,
+    wide_price_route,
+)
 from polars_ti.utils._validate import v_expr
+
+
+def _native_willr(high: pl.Expr, low: pl.Expr, close: pl.Expr, length: int) -> pl.Expr:
+    highest = high.rolling_max(window_size=length, min_samples=length)
+    lowest = low.rolling_min(window_size=length, min_samples=length)
+    legacy = (close - lowest) / (highest - lowest) - 1
+    target = pl.dtype_of(legacy)
+    permitted = ~declared_decimal_prices(high, low, close)
+    range_pair = permitted & integral_prices(high, low)
+    lower_pair = permitted & integral_prices(close, low)
+    # The upper formula also depends on the low participating in ordinary
+    # real division or supported integer arithmetic.
+    supported_low = integral_prices(low) | pl.dtype_of(low).matches(cs.float())
+    upper_pair = permitted & integral_prices(high, close) & supported_low
+    eligible = range_pair | lower_pair | upper_pair
+
+    def difference(left: pl.Expr, right: pl.Expr, eligible: pl.Expr) -> pl.Expr:
+        exact = movement_integer(left, eligible) - movement_integer(right, eligible)
+        real = pl.when(permitted).then(left - right).cast(target, strict=False)
+        return movement_result(eligible, exact, real)
+
+    width = difference(highest, lowest, range_pair)
+    lower = difference(close, lowest, lower_pair) / width - 1
+    from_high = movement_integer(close, upper_pair) - movement_integer(highest, upper_pair)
+    upper = from_high.cast(target, strict=False) / width
+    upper = pl.when((from_high == 0) & (width != 0)).then(0).otherwise(upper)
+    # The lower-end sequence retains the native IEEE result on nonfinite rows.
+    use_upper = upper_pair & finite_observation(lowest) & finite_observation(width)
+    result = pl.when(use_upper).then(upper).otherwise(lower)
+    # Keep the final scaling outside type selection so an uncorrected
+    # Decimal expression retains its historically materialized dtype.
+    return 100 * movement_result(eligible, result, legacy)
+
+
+def _c_willr(frame: pl.DataFrame, length: int) -> pl.Series:
+    from talib import WILLR
+
+    names = ("high", "low", "close")
+    high, low, close = (frame[name] for name in names)
+    if frame.is_empty() or not frame["exact"][0]:
+        return pl.Series(WILLR(*(price.to_numpy().astype(np.float64) for price in (high, low, close)), length))
+
+    source = as_c_prices(frame, names, legacy_excluded_conversion=True)
+    if isinstance(length, np.timedelta64):
+        # Duration equality can bypass the binding's unit-dependent coercion.
+        empty = np.empty(0, dtype=np.float64)
+        WILLR(empty, empty, empty, length)
+        length = int(length)
+    period = c_period(length, WILLR, 3, default=14)
+    start = c_first_row(source, *names)
+    if len(source) - start < period:
+        return pl.Series([nan] * len(source), dtype=pl.Float64)
+    active = source.slice(start).with_columns(pl.int_range(pl.len()).alias("_position"))
+    highest, lowest = c_block_extrema(
+        pl.col("high").fill_nan(None), pl.col("low").fill_nan(None), pl.col("_position"), period
+    )
+    width = price_difference(highest, lowest)
+    threshold = 1e-14 * (highest.cast(pl.Float64).abs() + lowest.cast(pl.Float64).abs())
+    ratio = price_difference(highest, pl.col("close")) / width * -100.0
+    flat = ~width.is_nan() & (width.abs() <= threshold)
+    value = (
+        pl.when(flat)
+        .then(0.0)
+        .when(ratio.is_nan())
+        .then(ratio)
+        .when(ratio > 0.0)
+        .then(0.0)
+        .when(ratio < -100.0)
+        .then(-100.0)
+        .otherwise(ratio)
+    )
+    return pl.Series([nan] * start, dtype=pl.Float64).append(c_price_result(active, value))
 
 
 def willr(
@@ -56,30 +144,19 @@ def willr(
     _use_talib = Imports["talib"] and validate_talib(talib)
 
     if _use_talib:
-        _length = length
-
-        def compute_willr(df: pl.DataFrame) -> pl.Series:
-            from talib import WILLR
-
-            h = df["high"].to_numpy().astype(np.float64)
-            l = df["low"].to_numpy().astype(np.float64)
-            c = df["close"].to_numpy().astype(np.float64)
-            result = WILLR(h, l, c, _length)
-            return pl.Series(f"WILLR_{_length}", result)
-
+        exact = ~declared_decimal_prices(high_expr, low_expr, close_expr) & (
+            wide_price_route(high_expr, low_expr) | wide_price_route(high_expr, close_expr)
+        )
         willr_expr = pl.struct(
             [
                 high_expr.alias("high"),
                 low_expr.alias("low"),
                 close_expr.alias("close"),
+                exact.alias("exact"),
             ]
-        ).map_batches(lambda s: compute_willr(s.struct.unnest()), return_dtype=pl.Float64)
+        ).map_batches(lambda s: _c_willr(s.struct.unnest(), length), return_dtype=pl.Float64)
     else:
-        # Native Polars implementation
-        lowest_low = low_expr.rolling_min(window_size=length, min_samples=length)
-        highest_high = high_expr.rolling_max(window_size=length, min_samples=length)
-
-        willr_expr = 100 * ((close_expr - lowest_low) / (highest_high - lowest_low) - 1)
+        willr_expr = _native_willr(high_expr, low_expr, close_expr, length)
 
     if offset != 0:
         willr_expr = willr_expr.shift(offset)

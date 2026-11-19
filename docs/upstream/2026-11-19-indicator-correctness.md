@@ -190,6 +190,44 @@ CHOP's 286-row NaN-mask disparity clears. The TSV ratio retains its
 NaN-mask difference. The comparison retains the ordered outputs, nine
 dtype pairs and seven missing specifications recorded above.
 
+### November 19 follow-up on WILLR and UO
+
+Williams %R keeps eligible integer price differences before division. For
+example, a high of 2⁶²+5, a low of zero and a close one tick below the high
+produce a nonzero result of −100/(2⁶²+5). The native path retains its IEEE
+results on flat or nonfinite inputs and remains unbounded for malformed bars.
+TA-Lib clips to [−100, 0] and treats a width at or below 10⁻¹⁴ times the sum
+of the absolute extrema as flat. With a low of 2⁶³ and a close at that low,
+an integer width of 184467 gives +0 in that route and a width of 184468
+gives −100. An ordinary nonflat close at the high gives native +0 and
+TA-Lib −0.
+
+Ultimate Oscillator keeps the source of each current and lagged price term
+through the buying-pressure and true-range calculations. Its native
+lookbacks and weights retain their specified order. The default TA-Lib
+route assigns weights 4, 2 and 1 from the shortest lookback to the longest
+and starts after the longest lookback's complete lagged bars. In an active
+TA-Lib window, a missing high or low can suppress that window's
+contribution, and a missing close can leave its pressure unavailable. A
+run in which both terms are zero resets each window as it fills. The
+native and TA-Lib routes retain their own gap and warmup behavior.
+
+Declared Decimal tuples keep their previous arithmetic. A computed
+expression can declare Decimal and collect as Float64 on Polars 1.41.1.
+The native fixed-width range overflow on mixed genuine Decimal WILLR
+inputs remains open, pending a separate Decimal precision policy.
+
+| Study routing | Finite outer / field residuals after movement | Finite outer / field residuals after WILLR and UO |
+| --- | ---: | ---: |
+| No TA-Lib installed | 20 / 30 | 18 / 28 |
+| TA-Lib installed, default Study | 20 / 30 | 18 / 28 |
+| TA-Lib installed, explicit `talib=True` | 11 / 21 | 11 / 21 |
+
+The default routes clear exactly `WILLR_14` and `UO_7_14_28`. The sole
+TSV ratio NaN discrepancy, all nine dtype pairs, seven missing
+specifications and the ordered 288 outputs and 418 fields still match the
+reviewed inventory.
+
 ## Nullable observations
 
 TTM Trend returns an Int32 scalar. A complete current-inclusive high/low

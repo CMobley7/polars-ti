@@ -20,6 +20,18 @@ def integral_prices(*prices: pl.Expr) -> pl.Expr:
     return pl.all_horizontal(pl.dtype_of(price).matches(_SUPPORTED_INTEGERS) for price in prices)
 
 
+def declared_decimal_prices(*prices: pl.Expr) -> pl.Expr:
+    """Check declared Decimal types before dynamic expressions are materialized."""
+    return pl.any_horizontal(pl.dtype_of(price).matches(cs.decimal()) for price in prices)
+
+
+def wide_price_route(*prices: pl.Expr) -> pl.Expr:
+    """Select a wide-integral operation from its original expression dtypes."""
+    return integral_prices(*prices) & pl.any_horizontal(
+        pl.dtype_of(price).matches(cs.by_dtype(*_WIDE_INTEGERS)) for price in prices
+    )
+
+
 def wide_price(price: pl.Expr) -> pl.Expr:
     """Widen an eligible price while allowing unselected expressions to typecheck."""
     return price.cast(pl.Int128, strict=False)
@@ -135,8 +147,20 @@ def needs_wide_sum(*prices: pl.Series, weights: tuple[int, ...] | None = None) -
     )
 
 
-def as_c_prices(frame: pl.DataFrame, names: tuple[str, ...]) -> pl.DataFrame:
-    """Keep eligible integers exact and use binary64 for the other C inputs."""
+def as_c_prices(
+    frame: pl.DataFrame, names: tuple[str, ...], *, legacy_excluded_conversion: bool = False
+) -> pl.DataFrame:
+    """Keep eligible integers exact and use binary64 for the other C inputs.
+
+    Oscillators can opt into the historical array conversion for excluded
+    128-bit sources, including its existing conversion errors.
+    """
+    if legacy_excluded_conversion:
+        frame = frame.with_columns(
+            pl.Series(name, frame[name].to_numpy().astype(np.float64))
+            for name in names
+            if frame[name].dtype in (pl.Int128, pl.UInt128)
+        )
     return frame.with_columns(
         pl.col(name).cast(pl.Float64)
         for name in names
@@ -222,19 +246,14 @@ def c_wide_return(
     return output
 
 
-def c_rolling_midpoint(
-    frame: pl.DataFrame, high: str, low: str, length: int, *, exact_derived: bool = False
-) -> pl.Series:
-    """Evaluate rolling extrema on original values using the C route's gap rules."""
-    source = frame if exact_derived else as_c_prices(frame, (high, low))
-    start = c_first_row(source, high, low)
-    active = source.slice(start).with_columns(pl.int_range(pl.len()).alias("_position"))
-    position = pl.col("_position")
+def c_block_extrema(high: pl.Expr, low: pl.Expr, position: pl.Expr, length: int) -> tuple[pl.Expr, pl.Expr]:
+    """Build the extrema from the C block suffix and prefix scans.
+
+    Callers provide zero-based positions after prefix alignment and encode
+    unavailable extrema as nulls.
+    """
     block = position // length
     end_of_block = position % length == length - 1
-    high_expr, low_expr = pl.col(high), pl.col(low)
-    if not exact_derived:
-        high_expr, low_expr = high_expr.fill_nan(None), low_expr.fill_nan(None)
 
     def extrema(price: pl.Expr, *, maximum: bool) -> pl.Expr:
         # C scans each block from either end. A missing initial incumbent
@@ -247,7 +266,20 @@ def c_rolling_midpoint(
         better = prefix > prior if maximum else prefix < prior
         return pl.when(~end_of_block & better).then(prefix).otherwise(prior)
 
-    highest, lowest = extrema(high_expr, maximum=True), extrema(low_expr, maximum=False)
+    return extrema(high, maximum=True), extrema(low, maximum=False)
+
+
+def c_rolling_midpoint(
+    frame: pl.DataFrame, high: str, low: str, length: int, *, exact_derived: bool = False
+) -> pl.Series:
+    """Evaluate rolling extrema on original values using the C route's gap rules."""
+    source = frame if exact_derived else as_c_prices(frame, (high, low))
+    start = c_first_row(source, high, low)
+    active = source.slice(start).with_columns(pl.int_range(pl.len()).alias("_position"))
+    high_expr, low_expr = pl.col(high), pl.col(low)
+    if not exact_derived:
+        high_expr, low_expr = high_expr.fill_nan(None), low_expr.fill_nan(None)
+    highest, lowest = c_block_extrema(high_expr, low_expr, pl.col("_position"), length)
     # The two corrected derived terms together still fit signed Int128.
     result = (highest + lowest) / 2 if exact_derived else price_average(highest, lowest)
     return pl.Series([_NAN] * start, dtype=pl.Float64).append(c_price_result(active, result))
