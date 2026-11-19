@@ -238,6 +238,33 @@ returns half the scale. The calculation is the same on every installation.
 | `wma` | 1 | ✓ | Weighted Moving Average (WMA) |
 | `zlma` | 1 | ✓ | Zero Lag Moving Average (ZLMA) |
 
+EMA and KAMA accept `gap_policy="restart"` to start a new calculation
+after each null, NaN or infinity. The default policy is `"legacy"`.
+Restart leaves gaps and warmup rows in place as Float64 NaN.
+
+| Restart option | First result in each finite run |
+| :--- | :--- |
+| EMA with `presma=True` | SMA seed at `length - 1` on the native route. TA-Lib uses its configured lookback. |
+| EMA with `presma=False` | First finite price |
+| Native KAMA | SMA seed at `length - 1` |
+| TA-Lib KAMA at its default unstable setting | At `length` for periods greater than one, at the first price for period one |
+
+```python
+import math
+
+import polars as pl
+import polars_ti as ti
+
+prices = pl.DataFrame({"close": [1.0, 2.0, None, 4.0, 8.0]})
+result = prices.select(ti.ema("close", length=2, talib=False, gap_policy="restart"))
+assert result.columns == ["EMA_2_gaprestart"]
+ema = result.to_series()
+assert math.isnan(ema[2]) and math.isnan(ema[3])
+assert ema[4] == 6.0
+```
+
+[EMA and KAMA restart details](upstream/2026-11-19-ema-kama-gap-restart.md)
+
 ## Performance (3)
 
 | Function | Outputs | TA-Lib | Description |

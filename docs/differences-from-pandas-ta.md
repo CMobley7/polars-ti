@@ -146,10 +146,12 @@ semantics, talib = TA-Lib fidelity**.
 
 The same rule runs the other way for **`KAMA`**: pandas-ta had *only* a native
 KAMA, so the golden is native KAMA in both modes. Polars-TI's `talib=False` path
-reproduces it exactly, while `talib=True` returns TA-Lib's KAMA — which uses
-different internal fast/slow constants and so differs from the golden (~0.15).
-This is the one TA-Lib-mode column that diverges from the pandas golden and is
-not a bug; it is exempted in `tests/test_talib_parity.py` (`TALIB_DIVERGENCE`).
+reproduces it. The native and TA-Lib defaults both use fast and slow periods
+of 2 and 30. For length greater than one, the native path seeds with a simple
+moving average and first publishes at run index `length - 1`. TA-Lib seeds
+from the preceding price and first publishes at run index `length` with its
+default unstable period. The different initial states explain the divergence
+in `tests/test_talib_parity.py` (`TALIB_DIVERGENCE`).
 
 ### 4d. Renames / struct outputs
 

@@ -14,6 +14,14 @@ from numpy import empty, float64, isnan, nan
 from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._gap_restart import (
+    GapPolicy,
+    restart_length,
+    restart_length_token,
+    restart_requested,
+    run_finite_spans,
+)
+from polars_ti.utils._price import c_period
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -80,6 +88,8 @@ _BINARY64_UNIT_SHIFT = 1074
 _MAX_FLOAT_UNITS = int(float_info.max) << _BINARY64_UNIT_SHIFT
 _REPLAY_REDUCE_AT = 4096
 _REPLAY_RETAINED_BITS = 3072
+# The first-price kernels add one to the period in signed 64-bit arithmetic.
+_MAX_FIRST_PRICE_RESTART_LENGTH = (1 << 63) - 2
 
 
 @njit(cache=True)
@@ -230,6 +240,32 @@ def _adjusted_ema(close: pl.Expr, length: int, presma: bool) -> pl.Expr:
     return prices.map_batches(compute, return_dtype=pl.Float64, is_elementwise=False)
 
 
+def _restart_ema(close: pl.Expr, length: int, presma: bool, adjust: bool, use_talib: bool) -> pl.Expr:
+    if adjust:
+        close = close.cast(pl.Float64)
+        if length == 1:
+            return pl.when(close.is_finite()).then(close).fill_null(nan)
+
+    def compute(batch: pl.Series) -> pl.Series:
+        minimum = length if presma else 1
+        values = batch.to_numpy()
+        if use_talib:
+            from talib import EMA as TALIB_EMA
+            from talib import get_unstable_period
+
+            minimum = length + get_unstable_period("EMA")
+            result = run_finite_spans(values.astype(float64), minimum, lambda span: TALIB_EMA(span, timeperiod=length))
+        elif adjust:
+            result = run_finite_spans(
+                values, minimum, lambda span: _adjusted_batch(pl.Series(span), length, presma).to_numpy()
+            )
+        else:
+            result = run_finite_spans(values.astype(float64), minimum, lambda span: _ema_numba(span, length, presma))
+        return pl.Series(result)
+
+    return close.map_batches(compute, return_dtype=pl.Float64, is_elementwise=False)
+
+
 def ema(
     close: IntoExpr,
     length: int = 10,
@@ -237,6 +273,8 @@ def ema(
     presma: bool = True,
     adjust: bool = False,
     offset: int = 0,
+    *,
+    gap_policy: GapPolicy = "legacy",
 ) -> PlExpr:
     """Polars: Exponential Moving Average (EMA)
 
@@ -255,20 +293,48 @@ def ema(
         presma: Seed with an SMA. Adjusted mode waits for the first complete
             finite window. When False, start at the first observed price. Default: True
         adjust: Normalize exponential weights over observed prices. This mode
-            uses Polars for ordinary data with a stable evaluation when needed
-            and carries the last output across missing rows. Default: False
+            uses Polars for ordinary data with a stable evaluation when needed.
+            With gap_policy="legacy", it carries the last output across missing rows.
+            Default: False
         offset: Shift result by N periods. Default: 0
+        gap_policy: Use historical behavior with "legacy" or start a new
+            finite run after each null, NaN or infinity with "restart".
+            Default: "legacy"
 
     Returns:
         pl.Expr: Float64 EMA. The default name is EMA_<length>. Adjusted
             output adds _adjust1 and adds _presma0 when presma is False.
+            Restart output adds _gaprestart and includes _presma0 for any
+            first-price seed.
+
+    Raises:
+        TypeError: If gap_policy is not a string.
+        ValueError: If gap_policy is unsupported or length is invalid.
     """
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
 
+    restart = restart_requested(gap_policy)
     close_expr = v_expr(close)
     if close_expr is None:
         return None
+
+    if restart:
+        period = restart_length(length)
+        if not presma and period > _MAX_FIRST_PRICE_RESTART_LENGTH:
+            raise ValueError(f"length for first-price EMA restart must be at most {_MAX_FIRST_PRICE_RESTART_LENGTH}")
+        use_talib = not adjust and Imports["talib"] and v_talib(talib) and period > 1 and presma
+        if use_talib:
+            from talib import EMA as TALIB_EMA
+
+            period = c_period(period, TALIB_EMA, 1)
+        period_token = restart_length_token(period)
+        result = _restart_ema(close_expr, period, presma, adjust, use_talib)
+        if offset != 0:
+            result = result.shift(offset)
+        adjusted = "_adjust1" if adjust else ""
+        seed = "" if presma else "_presma0"
+        return result.alias(f"EMA_{period_token}{adjusted}{seed}_gaprestart")
 
     _length = v_pos_int(length, "length")
     suffix = ""
