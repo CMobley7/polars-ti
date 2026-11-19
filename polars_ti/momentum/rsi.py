@@ -7,8 +7,11 @@ from numbers import Real
 
 import numpy as np
 import polars as pl
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._derived_ma import _first_observed
+from polars_ti.utils._integer_momentum import movement_average, price_changes, scaled_share
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 _PRICE_UNIT_SHIFT = 1074
@@ -127,6 +130,74 @@ def _wilder_expr(close: pl.Expr, length: int, scalar: float) -> pl.Expr:
     return close.map_batches(compute_wilder, return_dtype=pl.Float64, is_elementwise=False)
 
 
+def _c_rsi_prices(source: pl.Series, length: int) -> NDArray[np.float64]:
+    from talib import RSI, get_unstable_period
+
+    if source.is_empty() or source.dtype not in (pl.Int64, pl.UInt64):
+        return RSI(source.to_numpy().astype(np.float64), timeperiod=length)
+
+    # The binding still owns sentinel, duration, and overflow validation.
+    RSI(np.empty(0, dtype=np.float64), timeperiod=length)
+    period = int(length)
+    if period == -(2**31):
+        period = 14
+
+    prices: list[int | None] = source.to_list()
+    start = _first_observed(prices)
+    seed_end = start + period
+    publish = seed_end + get_unstable_period("RSI")
+    output = np.full(len(prices), np.nan, dtype=np.float64)
+    if publish >= len(prices):
+        return output
+
+    previous = prices[start]
+    assert previous is not None
+    gains = losses = 0
+    for price in prices[start + 1 : seed_end + 1]:
+        if price is None:
+            output[publish:] = 0.0
+            return output
+        change = price - previous
+        gains += max(change, 0)
+        losses += max(-change, 0)
+        previous = price
+
+    inverse = 1.0 / period
+    gain, loss = gains * inverse, losses * inverse
+    for row in range(seed_end, len(prices)):
+        if row > seed_end:
+            price = prices[row]
+            if price is None:
+                # A missing change poisons the C loss state. Its positive total
+                # test then emits positive zero for the remainder of the input.
+                output[max(row, publish) :] = 0.0
+                break
+            change = price - previous
+            gain = (gain * (period - 1) + max(change, 0)) * inverse
+            loss = (loss * (period - 1) + max(-change, 0)) * inverse
+            previous = price
+        if row >= publish:
+            total = gain + loss
+            output[row] = 100.0 * (gain / total) if total > 0.0 else 0.0
+    return output
+
+
+def _native_rsi(close: pl.Expr, length: int, scalar: float, mamode: str, *, floating_ingress: bool = False) -> pl.Expr:
+    integral, legacy, exact = price_changes(close, 1)
+    gain = pl.when(exact > 0).then(exact).otherwise(0)
+    if floating_ingress:
+        # QQE historically inserts binary64 NaNs before diff. After row zero
+        # they feed the positive arm of Polars' ordered comparison.
+        missing = (pl.int_range(pl.len()) > 0) & exact.is_null()
+        gain = pl.when(missing).then(np.nan).otherwise(gain)
+    loss = pl.when(exact < 0).then(exact).otherwise(0)
+    legacy_gain = pl.when(legacy > 0).then(legacy).otherwise(0.0)
+    legacy_loss = pl.when(legacy < 0).then(legacy).otherwise(0.0)
+    avg_gain = movement_average(legacy_gain, gain, integral, mamode, length, talib=False, presma=False)
+    avg_loss = movement_average(legacy_loss, loss, integral, mamode, length, talib=False, presma=False)
+    return scaled_share(avg_gain, avg_gain + avg_loss.abs(), scalar, integral)
+
+
 def rsi(
     close: IntoExpr,
     length: int = 14,
@@ -170,7 +241,6 @@ def rsi(
     """
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
-    from polars_ti.ma import ma
 
     if not isinstance(wilder, (bool, np.bool_)):
         raise TypeError("RSI wilder must be a boolean")
@@ -205,10 +275,7 @@ def rsi(
     if _use_talib:
 
         def compute_rsi(s: pl.Series) -> pl.Series:
-            from talib import RSI as TALIB_RSI
-
-            arr = s.to_numpy().astype(np.float64)
-            result = TALIB_RSI(arr, timeperiod=_length)
+            result = _c_rsi_prices(s, _length)
             if _scalar != 100.0:
                 # TA-Lib RSI is 0-100; rescale so the user's scalar is honored.
                 result = result * (_scalar / 100.0)
@@ -216,23 +283,7 @@ def rsi(
 
         rsi_expr = close_expr.map_batches(compute_rsi, return_dtype=pl.Float64)
     else:
-        # Price change
-        diff = close_expr.diff(1)
-
-        # Separate gains and losses - MATCH PANDAS EXACTLY
-        # Pandas: positive[positive < 0] = 0; negative[negative > 0] = 0
-        # Keep losses as NEGATIVE values (matches Pandas), apply .abs() at end
-        gains = pl.when(diff > 0).then(diff).otherwise(0.0)
-        losses = pl.when(diff < 0).then(diff).otherwise(0.0)  # Keep negative
-
-        # Apply MA for smoothing (default RMA/Wilder's)
-        # Note: presma=False matches Pandas ewm(alpha=1/n, adjust=False) behavior
-        avg_gain = ma(name=mamode, source=gains, length=length, talib=False, presma=False)
-        avg_loss = ma(name=mamode, source=losses, length=length, talib=False, presma=False)
-
-        # RSI calculation: scalar * avg_gain / (avg_gain + |avg_loss|)
-        # Note: avg_loss is negative, so .abs() is required to match Pandas
-        rsi_expr = _scalar * avg_gain / (avg_gain + avg_loss.abs())
+        rsi_expr = _native_rsi(close_expr, length, scalar, mamode)
 
     if offset != 0:
         rsi_expr = rsi_expr.shift(offset)

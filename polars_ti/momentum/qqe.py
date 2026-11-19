@@ -7,9 +7,11 @@ import polars as pl
 from numba import jit
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
-from polars_ti.momentum.rsi import rsi
+from polars_ti.maps import Imports
+from polars_ti.momentum.rsi import _native_rsi, rsi
 from polars_ti.ma import ma
+from polars_ti.utils._integer_momentum import integral_source
+from polars_ti.utils._validate import v_expr, v_talib
 
 
 @jit(nopython=True, cache=True)
@@ -140,11 +142,17 @@ def qqe(
 
     def compute_qqe(s: pl.Series) -> pl.DataFrame:
         """Compute QQE using pure Polars/Numba — no pandas dependency."""
-        arr = s.to_numpy().astype(np.float64)
-        tmp = pl.DataFrame({"_close": arr})
+        integral = integral_source(s)
+        prices = s if integral else pl.Series(s.to_numpy().astype(np.float64))
+        tmp = prices.alias("_close").to_frame()
 
-        # Step 1: RSI via pl_rsi evaluated eagerly
-        rsi_col = tmp.select(rsi("_close", length=_length, talib=_talib)).to_series().to_numpy()
+        # Keep QQE's historical NaN ingress in the native RSI gain lane.
+        momentum = (
+            _native_rsi(pl.col("_close"), _length, 100.0, "rma", floating_ingress=True)
+            if integral and not (Imports["talib"] and v_talib(_talib))
+            else rsi("_close", length=_length, talib=_talib)
+        )
+        rsi_col = tmp.select(momentum).to_series().to_numpy()
 
         # Step 2: Smooth RSI with pl_ma
         tmp2 = pl.DataFrame({"_rsi": rsi_col})

@@ -16,37 +16,27 @@ type Leaf = tuple[str, str | None]
 
 # Fixed residual identities from the reviewed scope for this 300-bar corpus.
 ACCELERATED_RESIDUALS: set[Leaf] = {
-    ("ALPHAT_14_1_50", "ALPHAT_14_1_50"),
-    ("ALPHAT_14_1_50", "ALPHATl_14_1_50_2"),
     ("DRAWDOWN", "DD"),
     ("EFI_13", None),
-    ("RMI_14_5", None),
     ("SMC_14_50_20_5", "SMCbi_14_50_20_5"),
     ("SMC_14_50_20_5", "SMCbp_14_50_20_5"),
     ("SMC_14_50_20_5", "SMChv_14_50_20_5"),
     ("SMC_14_50_20_5", "SMCtf_14_50_20_5"),
     ("SMC_14_50_20_5", "SMCti_14_50_20_5"),
     ("SMC_14_50_20_5", "SMCtp_14_50_20_5"),
-    ("SMI_5_20_5_1.0", "SMI_5_20_5_1.0"),
-    ("SMI_5_20_5_1.0", "SMIo_5_20_5_1.0"),
-    ("SMI_5_20_5_1.0", "SMIs_5_20_5_1.0"),
     ("THERMO_20_2_0.5", "thermo"),
     ("THERMO_20_2_0.5", "thermo_long"),
     ("THERMO_20_2_0.5", "thermo_ma"),
-    ("TSI_13_25_13", None),
-    ("TSIs_13_25_13", None),
     ("TSV_18_10", None),
     ("TSVs_18_10", None),
 }
 
 DEFAULT_ROUTE_RESIDUALS: set[Leaf] = {
-    ("CRSI_3_2_100", None),
     ("OBV", None),
     ("OBV_max_2", None),
     ("OBV_min_2", None),
     ("OBVe_12", None),
     ("OBVe_4", None),
-    ("RSI_14", None),
 }
 
 EXPECTED_NAN_MASKS: dict[Leaf, tuple[int, int]] = {
@@ -161,7 +151,7 @@ def test_closed_integer_price_study(requested: bool) -> None:
     residuals = ACCELERATED_RESIDUALS.copy()
     if not requested:
         residuals |= DEFAULT_ROUTE_RESIDUALS
-    expected_counts = (11, 21) if requested else (18, 28)
+    expected_counts = (6, 13) if requested else (11, 18)
     print(f"Polars {pl.__version__}, TA-Lib installed {Imports['talib']}, requested {requested}")
     print("Finite residuals", numerics)
     print("NaN masks", nan_masks)

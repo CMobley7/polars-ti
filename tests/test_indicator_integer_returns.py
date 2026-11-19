@@ -552,10 +552,13 @@ def test_return_and_volume_consumers_accessors_and_study_keep_existing_names() -
     _assert_returns(collected["NVI_1"], [1000.0, 500.0, 750.0])
 
 
-def test_crsi_retains_independent_audit_residual() -> None:
+def test_crsi_resolves_the_signed_integer_audit_residual() -> None:
     frame = _frame([127, 126, 125, 127, -128, 126, 125, 124], pl.Int8)
     expr = ti.crsi("close", length_rsi=2, length_streak=2, length_rank=2, talib=False)
     actual = frame.select(expr).to_series()
     promoted = frame.cast(pl.Float64).select(expr).to_series()
-    assert actual[4] == pytest.approx(38.73684210526316, rel=3e-15)
-    assert promoted[4] == pytest.approx(10.796684544124817, rel=3e-15)
+    # Close and streak scores are 800/2051 and 32. No historical return
+    # in the window is below the current -255/127 return.
+    expected = float((Fraction(800, 2051) + 32) / 3)
+    assert actual[4] == pytest.approx(expected, rel=3e-15)
+    assert promoted[4] == pytest.approx(expected, rel=3e-15)

@@ -1,13 +1,16 @@
-import numpy as np
-
 # -*- coding: utf-8 -*-
 # =============================================================================
 # Polars CRSI (Connors RSI) Implementation
 # =============================================================================
+from fractions import Fraction
+
+import numpy as np
 import polars as pl
 from numba import njit
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._integer_momentum import integral_source
 from polars_ti.utils._rolling import rolling_ranks
 from polars_ti.utils._validate import v_expr
 
@@ -32,15 +35,20 @@ def nb_consecutive_streak(close: np.ndarray) -> np.ndarray:
 def nb_percent_rank(close: np.ndarray, lookback: int) -> np.ndarray:
     """Numba: Calculate percent rank of daily returns over lookback period."""
     n = len(close)
-    result = np.full(n, np.nan)
-
     # Calculate daily returns
     returns = np.empty(n)
     if n == 0:
-        return result
+        return returns
     returns[0] = np.nan
     for i in range(1, n):
         returns[i] = (close[i] - close[i - 1]) / close[i - 1]
+    return _rank_returns(returns, lookback)
+
+
+@njit(cache=True)
+def _rank_returns(returns: NDArray[np.float64], lookback: int) -> NDArray[np.float64]:
+    n = len(returns)
+    result = np.full(n, np.nan)
 
     # Preserve the fixed lookback denominator: missing historical returns add
     # no comparisons but still occupy a window position in both implementations.
@@ -61,6 +69,33 @@ def nb_percent_rank(close: np.ndarray, lookback: int) -> np.ndarray:
         if not np.isnan(returns[i]):
             result[i] = (less[i] / lookback) * 100.0
     return result
+
+
+def _integer_streak(prices: list[int | None]) -> pl.Series:
+    changes = [0.0] * len(prices)
+    for row, (previous, current) in enumerate(zip(prices, prices[1:], strict=False), start=1):
+        if current is not None and previous is not None:
+            changes[row] = float((current > previous) - (current < previous))
+    return pl.Series(changes, dtype=pl.Float64)
+
+
+def _integer_return_codes(prices: list[int | None]) -> NDArray[np.float64]:
+    if not prices:
+        return np.empty(0, dtype=np.float64)
+
+    returns: list[Fraction | None] = [None]
+    for previous, current in zip(prices, prices[1:], strict=False):
+        if previous == 0:
+            # The original prepass divides even before warmup or a missing price.
+            raise ZeroDivisionError("division by zero")
+        returns.append(None if previous is None or current is None else Fraction(current - previous, previous))
+
+    # The existing rank engines need only strict order, ties and availability.
+    distinct = sorted({value for value in returns if value is not None})
+    codes = {value: index for index, value in enumerate(distinct)}
+    return np.fromiter(
+        (np.nan if value is None else codes[value] for value in returns), dtype=np.float64, count=len(returns)
+    )
 
 
 def crsi(
@@ -90,19 +125,15 @@ def crsi(
     Returns:
         pl.Expr: CRSI expression
     """
-    from polars_ti.maps import Imports
     from polars_ti.momentum.rsi import rsi
-    from polars_ti.utils import v_talib
 
     close_expr = v_expr(close)
-    _use_talib = Imports["talib"] and v_talib(talib)
-
-    _length_rsi = length_rsi
-    _length_streak = length_streak
     _length_rank = length_rank
 
     # Compute streak as expression: sign of price diff
     def compute_streak(s: pl.Series) -> pl.Series:
+        if integral_source(s):
+            return _integer_streak(s.to_list())
         arr = s.to_numpy().astype(np.float64)
         return pl.Series(nb_consecutive_streak(arr))
 
@@ -110,6 +141,8 @@ def crsi(
 
     # Compute percent rank using Numba
     def compute_pr(s: pl.Series) -> pl.Series:
+        if integral_source(s):
+            return pl.Series(_rank_returns(_integer_return_codes(s.to_list()), _length_rank))
         arr = s.to_numpy().astype(np.float64)
         return pl.Series(nb_percent_rank(arr, _length_rank))
 

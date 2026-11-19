@@ -3,9 +3,9 @@
 # Polars TSI (True Strength Index) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._integer_momentum import movement_average, price_changes, scaled_share
 from polars_ti.utils._validate import v_expr
 
 
@@ -52,19 +52,19 @@ def tsi(
     _props = f"_{fast}_{slow}_{signal}"
 
     # TSI = scalar * double_smooth(diff) / double_smooth(abs(diff))
-    diff = close_expr.diff(drift)
+    integral, legacy, exact = price_changes(close_expr, drift)
 
     # Double smooth the diff (honor talib mode so native uses the native EMA seed)
-    diff_slow = ema(diff, length=slow, talib=talib)
+    diff_slow = movement_average(legacy, exact, integral, "ema", slow, talib=talib)
     diff_fast_slow = ema(diff_slow, length=fast, talib=talib)
 
     # Double smooth the abs(diff)
-    abs_diff = diff.abs()
-    abs_slow = ema(abs_diff, length=slow, talib=talib)
+    magnitude = pl.when(exact < 0).then(0 - exact).otherwise(exact)
+    abs_slow = movement_average(legacy.abs(), magnitude, integral, "ema", slow, talib=talib)
     abs_fast_slow = ema(abs_slow, length=fast, talib=talib)
 
     # TSI = scalar * double_smooth(diff) / double_smooth(|diff|)
-    tsi_expr = scalar * diff_fast_slow / abs_fast_slow
+    tsi_expr = scaled_share(diff_fast_slow, abs_fast_slow, scalar, integral)
 
     # Signal = MA(TSI, signal)
     tsi_signal_expr = ma(name=mamode, source=tsi_expr, length=signal, talib=talib)

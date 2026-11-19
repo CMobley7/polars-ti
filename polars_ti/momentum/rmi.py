@@ -2,11 +2,15 @@
 # =============================================================================
 # Polars RMI (Relative Momentum Index) Implementation
 # =============================================================================
-import polars as pl
+from math import isfinite
+from numbers import Real
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.maps import Imports
+from polars_ti.utils._integer_momentum import movement_average, price_changes, scaled_share
+from polars_ti.utils._movement import movement_result
+from polars_ti.utils._price import finite_observation
 from polars_ti.utils._validate import v_expr
-from polars_ti.ma import ma
 
 
 def rmi(
@@ -49,17 +53,30 @@ def rmi(
         return None
 
     # Momentum-based price changes (positive = gain, negative = loss)
-    diff_expr = close_expr.diff(momentum)
-    gain_expr = diff_expr.clip(lower_bound=0.0)
-    loss_expr = (-diff_expr).clip(lower_bound=0.0)
-
-    # Smooth gains and losses using the specified MA
-    avg_gain_expr = ma(mamode, gain_expr, length=length)
-    avg_loss_expr = ma(mamode, loss_expr, length=length)
+    integral, legacy, exact = price_changes(close_expr, momentum)
+    avg_gain_expr = movement_average(
+        legacy.clip(lower_bound=0.0), exact.clip(lower_bound=0), integral, mamode, length, talib=True
+    )
+    avg_loss_expr = movement_average(
+        (-legacy).clip(lower_bound=0.0), (0 - exact).clip(lower_bound=0), integral, mamode, length, talib=True
+    )
 
     # RMI = scalar - (scalar / (1 + avg_gain / avg_loss))
     rs_expr = avg_gain_expr / avg_loss_expr
     rmi_expr = scalar - (scalar / (1 + rs_expr))
+    native_midpoint = isinstance(mamode, str) and mamode.lower() == "midpoint" and not (Imports["talib"] and length > 1)
+    # A selector around native MIDPOINT's final subtraction would change
+    # the Float32 materialization or the grouped and shifted evaluation.
+    if not native_midpoint and isinstance(scalar, Real) and isfinite(scalar) and scalar != 0:
+        positive = (
+            integral
+            & finite_observation(avg_gain_expr)
+            & finite_observation(avg_loss_expr)
+            & (avg_gain_expr > 0)
+            & (avg_loss_expr > 0)
+        )
+        stable = scaled_share(avg_gain_expr, avg_gain_expr + avg_loss_expr, scalar, positive)
+        rmi_expr = movement_result(positive, stable, rmi_expr)
 
     if offset != 0:
         rmi_expr = rmi_expr.shift(offset)

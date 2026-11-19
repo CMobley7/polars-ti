@@ -228,6 +228,57 @@ TSV ratio NaN discrepancy, all nine dtype pairs, seven missing
 specifications and the ordered 288 outputs and 418 fields still match the
 reviewed inventory.
 
+### November 19 follow-up on legacy RSI and momentum smoothers
+
+Legacy RSI and RMI split eligible integer changes into signed lanes before
+converting them for smoothing. On Int8 closes `[127, -128, 127, 126]`,
+native `RSI_2` gives 0 on the first decline and `200 / 3` on the reversal.
+For RMI with finite positive smoothed gains and losses, the gain share
+retains small results such as `100 / 2**63` for a two-bar SMA on
+`[2**63 - 1, 0, 1]`.
+
+Native RMI with `mamode="midpoint"` retains the historical final subtraction
+to preserve the Float32 standalone result and the Float64 grouped or
+shifted result. A two-bar native MIDPOINT on `[2**63 - 1, 0, 1]` therefore
+still returns +0 where the mathematical gain share is `100 / 2**63`.
+Accelerated MIDPOINT at length 2 retains that positive result. Both
+MIDPOINT paths use widened integer changes.
+
+The compiled RSI route on Int64 and UInt64 seeds from a full window of
+exact changes. It honors TA-Lib's unstable period, missing-input behavior,
+period validation and `scalar / 100` rescale. The native legacy RSI fills
+unavailable changes with zero in both lanes. QQE's native RSI stage uses a
+NaN gain and zero loss after an unavailable adjacent pair, as in its
+historical Float64 ingestion. StochRSI uses its own native seed and
+preserves a score of 100 when native average loss is zero. On integer prices,
+an observed zero move retains the native RSI score while both decayed states
+stay positive. A zero RSI range leaves the stochastic result undefined.
+
+TSI and SMI use exact signed and absolute changes for the first EMA's SMA
+seed. With closes `[0, 2**63 - 1, 1]`, and slow, fast and signal periods
+2, 1 and 1, the first TSI is `100 / (2 * 2**63 - 3)`. The subsequent
+EMA steps and signal use the selected real-valued smoothers. Finite
+integer RSI, RMI, TSI and SMI ratios retain representable results at
+binary64 scaling boundaries.
+
+CRSI compares eligible integer prices directly for its −1, 0 or +1 streak
+and ranks their exact fractional returns. Ties count as equal and missing
+historical slots remain in the lookback denominator. A previous price of
+zero raises before rank output, even when the current price is missing.
+AlphaTrend's RSI-source branch and QQE inherit the corrected integer
+direction while retaining their band and lag calculations.
+
+| Study routing | Finite outer / field residuals after WILLR and UO | Finite outer / field residuals after RSI and momentum |
+| --- | ---: | ---: |
+| No TA-Lib installed | 18 / 28 | 11 / 18 |
+| TA-Lib installed, default Study | 18 / 28 | 11 / 18 |
+| TA-Lib installed, explicit `talib=True` | 11 / 21 | 6 / 13 |
+
+All configurations clear both AlphaTrend fields, RMI, both TSI fields and
+all three SMI fields. The default routes also clear RSI and CRSI. The
+ordered output names, nine dtype pairs and sole TSV ratio NaN disparity
+still apply to this corpus.
+
 ## Nullable observations
 
 TTM Trend returns an Int32 scalar. A complete current-inclusive high/low

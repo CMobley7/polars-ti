@@ -1,13 +1,18 @@
-import numpy as np
-
 # -*- coding: utf-8 -*-
 # =============================================================================
 # Polars StochRSI Implementation
 # =============================================================================
+from math import inf
+from numbers import Integral
+
+import numpy as np
 import polars as pl
 from numba import njit
+from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.momentum.rsi import _c_rsi_prices
+from polars_ti.utils._integer_momentum import integral_source
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -65,6 +70,42 @@ def _rsi_numba(values: np.ndarray, length: int) -> np.ndarray:
     return result
 
 
+def _integer_stoch_rsi(prices: list[int | None], length: int) -> NDArray[np.float64]:
+    result = np.full(len(prices), np.nan, dtype=np.float64)
+    if len(prices) <= length or prices[0] is None:
+        return result
+
+    previous = prices[0]
+    gains = losses = 0
+    for price in prices[1 : length + 1]:
+        if price is None:
+            return result
+        change = price - previous
+        gains += max(change, 0)
+        losses += max(-change, 0)
+        previous = price
+
+    gain, loss = gains / length, losses / length
+    alpha = 1.0 / length
+    decay = 1 - alpha
+    for row in range(length, len(prices)):
+        if row > length:
+            price = prices[row]
+            if price is None:
+                # The historical native RSI stage poisons its loss state.
+                break
+            change = price - previous
+            gain = alpha * max(change, 0) + decay * gain
+            loss = alpha * max(-change, 0) + decay * loss
+            previous = price
+            if change == 0 and decay > 0 and 0 < gain < inf and 0 < loss < inf:
+                # Common decay preserves the ratio until either state hits zero.
+                result[row] = result[row - 1]
+                continue
+        result[row] = 100.0 if loss == 0.0 else 100.0 * gain / (gain + loss)
+    return result
+
+
 @njit(cache=True)
 def _sma_numba(values: np.ndarray, length: int) -> np.ndarray:
     """Numba-optimized SMA with rolling-mean (min_periods=length) semantics.
@@ -116,12 +157,12 @@ def _stochrsi_raw_core(
     rsi_length: int,
 ) -> np.ndarray:
     """Numba kernel for the raw StochRSI (pre %K/%D smoothing)."""
-    n = len(close)
+    return _stochrsi_raw_from_rsi(_rsi_numba(close, rsi_length), length, rsi_length)
 
-    # 1. Calculate RSI
-    rsi = _rsi_numba(close, rsi_length)
 
-    # 2. Calculate rolling min/max of RSI over 'length' periods
+@njit(cache=True)
+def _stochrsi_raw_from_rsi(rsi: np.ndarray, length: int, rsi_length: int) -> np.ndarray:
+    n = len(rsi)
     lowest_rsi = rolling_extreme(rsi, length, False)[0]
     highest_rsi = rolling_extreme(rsi, length, True)[0]
     lowest_rsi[: rsi_length + length - 1] = np.nan
@@ -220,15 +261,10 @@ def stochrsi(
     if _use_talib:
         # Use TA-Lib RSI, then apply Stochastic formula
         def compute_stochrsi_talib(s: pl.Series) -> pl.Series:
-            from talib import RSI as TALIB_RSI
-
-            arr = s.to_numpy().astype(np.float64)
-
             # Get RSI from TA-Lib
-            rsi = TALIB_RSI(arr, timeperiod=_rsi_length)
+            rsi = _c_rsi_prices(s, _rsi_length)
 
             # Apply Stochastic to RSI
-            n = len(rsi)
             lowest_rsi = rolling_extreme(rsi, _length, False)[0]
             highest_rsi = rolling_extreme(rsi, _length, True)[0]
 
@@ -259,8 +295,17 @@ def stochrsi(
     else:
         # Pure Numba path
         def compute_stochrsi_numba(s: pl.Series) -> pl.Series:
-            arr = s.to_numpy().astype(np.float64)
-            stochrsi_raw = _stochrsi_raw_core(arr, _length, _rsi_length)
+            if (
+                integral_source(s)
+                and isinstance(_rsi_length, Integral)
+                and not isinstance(_rsi_length, np.timedelta64)
+                and _rsi_length > 0
+            ):
+                rsi = _integer_stoch_rsi(s.to_list(), int(_rsi_length))
+                stochrsi_raw = _stochrsi_raw_from_rsi(rsi, _length, _rsi_length)
+            else:
+                arr = s.to_numpy().astype(np.float64)
+                stochrsi_raw = _stochrsi_raw_core(arr, _length, _rsi_length)
             stochrsi_k, stochrsi_d = _stochrsi_smooth(stochrsi_raw, _k, _d, _mamode, _use_talib)
 
             return pl.DataFrame(
