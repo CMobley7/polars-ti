@@ -64,7 +64,10 @@ def test_no_all_nan_study_columns(talib):
         if c in BASE:
             continue
         s = flat[c]
-        if s.dtype.is_numeric():
+        if s.dtype in (pl.Int128, pl.UInt128):
+            if s.null_count() == s.len():
+                all_nan.append(c)
+        elif s.dtype.is_numeric():
             if bool(np.all(np.isnan(s.to_numpy().astype(float)))):
                 all_nan.append(c)
         elif s.null_count() == s.len():

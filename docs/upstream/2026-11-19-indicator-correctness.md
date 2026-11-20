@@ -279,6 +279,95 @@ all three SMI fields. The default routes also clear RSI and CRSI. The
 ordered output names, nine dtype pairs and sole TSV ratio NaN disparity
 still apply to this corpus.
 
+### Integer volume accumulators and products
+
+OBV compares supported integer closes before conversion and accumulates
+integral volume without fixed-width wrap. Native OBV still starts at zero
+after its first jointly finite observation. Its public result and AOBV's
+rolling minimum and maximum are Int64 for 8-bit, 16-bit and signed 32-bit
+volumes on the tested UInt32-index builds, and Int128 for UInt32 and 64-bit
+volumes. The C route starts at the first eligible volume and retains Float64
+publication, C ordered comparisons and its existing missing-data rules. AOBV
+uses the unrounded levels for its eligible moving averages. On closes
+`[0, 1, 0]` and volumes `[0, 2**62, 2**63-1]`, the final SMA(2) and SMA(3)
+are `0.5` and `1/3` on either backend.
+
+EFI retains exact integer price changes and volume products through its
+scoped averages, including the EMA seed and later updates.
+
+**Open bug — WB_TSV integer overflow and cancellation.** The volume
+delivery keeps the parent WB_TSV implementation. On Int8 closes
+`[127, -128, 127]`, Int8 volumes `[10, 8, 9]` and window 1, the raw field
+returns `[null, 8, -9]` where the mathematical result is
+`[null, -2040, 2295]`. Both a named price column and an inline
+`pl.col("close").shift(0)` reproduce the wrap. A typed Int8 addition of zero
+to the inline volume also reproduces it. Wide UInt64 moves and cancellation
+in the signal remain open on both input styles.
+
+An uncommitted correctness archive implements exact arithmetic for named
+and aliased references. Its native SMA/MIDPOINT optimization passed the
+numerical tests and missed the agreed performance budget. The unchanged
+public WB_TSV uses the operand types it receives. For the narrow example,
+widening both operands to Int64 before computation covers the price
+difference, volume product and window sum.
+
+Use `with_columns` to stage row-aligned operands. This example widens
+narrow inputs and computes the lag and the indicator within each symbol
+group. Rows should already be in the intended historical order.
+
+```python
+prepared = prices.with_columns(
+    pl.col("close").cast(pl.Int64).shift(1).over("symbol").alias("lagged_close"),
+    pl.col("volume").cast(pl.Int64).alias("wide_volume"),
+)
+fields = ti.wb_tsv("lagged_close", "wide_volume", length=18, signal=10)
+result = prepared.with_columns(field.over("symbol") for field in fields)
+```
+
+Use this widening only when Int64 covers the declared arithmetic range
+and complete window, as it does for the Int8 example. A global scalar
+aggregation broadcasts one value in `with_columns`. Use the intended
+group for a statistic that repeats within each group. If the calculation
+requires one row per group, construct that frame first.
+
+PVOL selects a schema-wide product type from both declared operand ranges and
+the signed option. Int8 closes and volumes can yield Int16 products. An
+unsigned UInt64-by-UInt64 product uses UInt128. A bidirectionally signed
+product of those same domains publishes Float64 after exact magnitude and
+direction are known. Eligible integer closes paired with real volume retain
+their exact movement or direction up to the existing real arithmetic
+boundary. An original Int128, UInt128, Decimal or untyped Null operand keeps
+the existing route. To feed a migrated Int128 or UInt128 column to a NumPy
+consumer, check the required value bounds before explicitly casting it.
+
+SMA, MIDPOINT, EMA, WMA, TRIMA and SWMA use exact integer source reductions
+before Float64 publication. EMA retains additional state precision between
+publications. DEMA, FWMA, HMA, LINREG, PWMA, RMA, SINWMA, SSF, T3, TEMA and
+VIDYA consume corrected integer observations when the full derived range fits
+exactly in Float64. Above that bound, they retain their historical upstream
+calculation and moving average. AOBV still publishes the corrected levels
+and extrema while grading its flags against the returned averages.
+
+| Study routing | Finite outer / field residuals after RSI and momentum | Finite outer / field residuals after the four volume fixes |
+| --- | --- | --- |
+| TA-Lib absent | 11 / 18 | 5 / 12 |
+| TA-Lib installed, default audit request | 11 / 18 | 5 / 12 |
+| TA-Lib installed, explicit `talib=True` | 6 / 13 | 5 / 12 |
+
+All routes clear 287 formerly differing rows in `EFI_13`. The native OBV
+route also clears 299 rows each in `OBV`, `OBV_min_2` and `OBV_max_2`,
+297 in `OBVe_4` and 289 in `OBVe_12`. The 12 remaining finite leaves
+include 282 differing rows in raw `TSV_18_10` and 273 in signal
+`TSVs_18_10`, plus DRAWDOWN, SMC and THERMO. The sole NaN-mask
+difference is `TSVr_18_10` with 273 promoted-only rows. True-null and
+infinity masks match on both sides.
+
+The nine heterogeneous dtype pairs remain confined to the established
+leaves. Integer-close PVOL now uses Int128. Raw TSV retains Int64 on the
+integer side, and both fields use Float64 on the promoted side. Native OBV
+and its extrema use Int128 on both Study frames. Actual C OBV and its
+extrema use Float64 on both.
+
 ## Nullable observations
 
 TTM Trend returns an Int32 scalar. A complete current-inclusive high/low

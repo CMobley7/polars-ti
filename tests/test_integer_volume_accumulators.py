@@ -1,0 +1,859 @@
+"""Exact supported integer products, volume states, and their public consumers."""
+
+from decimal import Decimal
+from fractions import Fraction
+from math import isnan, nan
+from typing import Literal
+
+import polars as pl
+import pytest
+from polars.testing import assert_frame_equal
+
+import polars_ti as ti
+from polars_ti.maps import Imports
+
+MODES = ("sma", "midpoint", "wma", "trima", "swma", "ema")
+
+
+def _source(
+    close: list[int | float | None],
+    volume: list[int | float | None],
+    close_dtype: pl.DataType = pl.Int64,
+    volume_dtype: pl.DataType = pl.Int64,
+) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "close": pl.Series(close, dtype=close_dtype),
+            "volume": pl.Series(volume, dtype=volume_dtype),
+        }
+    )
+
+
+def _collect(
+    source: pl.DataFrame, expression: pl.Expr | list[pl.Expr], names: list[str], dtypes: list[pl.DataType]
+) -> pl.DataFrame:
+    query = source.lazy().select(expression)
+    assert list(query.collect_schema().items()) == list(zip(names, dtypes, strict=True))
+    result = source.select(expression)
+    assert result.dtypes == dtypes
+    for engine in ("auto", "streaming"):
+        lazy = query.collect(engine=engine)
+        assert lazy.dtypes == dtypes
+        assert result.equals(lazy)
+    return result
+
+
+def _values(series: pl.Series, expected: list[int | float | None]) -> None:
+    assert series.is_null().to_list() == [value is None for value in expected]
+    for actual, value in zip(series.to_list(), expected, strict=True):
+        if isinstance(value, float) and isnan(value):
+            assert isnan(actual)
+        else:
+            assert actual == value
+
+
+def _accelerated(requested: bool) -> bool:
+    if requested and not Imports["talib"]:
+        pytest.skip("TA-Lib is required for the actual C route")
+    return requested
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_obv_order_and_accumulation(requested: bool) -> None:
+    accelerated = _accelerated(requested)
+    maximum = 2**63 - 1
+    vectors = [
+        (_source([127, -128, 127, 126], [10, 8, 9, 7], pl.Int8, pl.Int8), [0, -8, 1, -6], 10, pl.Int64),
+        (
+            _source([0, 1, 2, 1, 0], [1, maximum, maximum, maximum, maximum]),
+            [0, maximum, 2 * maximum, maximum, 0],
+            1,
+            pl.Int128,
+        ),
+        (_source([2**63, 2**63 + 1, 2**63], [2, 3, 5], pl.UInt64, pl.Float32), [0, 3, -2], 2, pl.Float32),
+    ]
+    for source, levels, first, native_dtype in vectors:
+        result = _collect(
+            source, ti.obv("close", "volume", talib=requested), ["OBV"], [pl.Float64 if accelerated else native_dtype]
+        )
+        _values(result["OBV"], [float(value + first) for value in levels] if accelerated else levels)
+
+
+@pytest.mark.parametrize(("requested", "mode"), [(requested, mode) for requested in (False, True) for mode in MODES])
+@pytest.mark.parametrize("first_volume", [0, 1])
+def test_aobv_exact_private_levels(requested: bool, mode: str, first_volume: int) -> None:
+    accelerated = _accelerated(requested)
+    amount = 2**62
+    source = _source([0, 1, 0], [first_volume, amount, 2 * amount - 1])
+    first = first_volume if accelerated else 0
+    levels = [first, first + amount, first + 1 - amount]
+    dtype = pl.Float64 if accelerated else pl.Int128
+    names = ["OBV", "OBV_min_2", "OBV_max_2", f"OBV{mode[0]}_2", f"OBV{mode[0]}_3", "AOBV_LR_2", "AOBV_SR_2"]
+    result = _collect(
+        source,
+        ti.aobv("close", "volume", fast=2, slow=3, mamode=mode, talib=requested),
+        names,
+        [dtype] * 3 + [pl.Float64] * 2 + [pl.Int64] * 2,
+    )
+    publish = float if accelerated else int
+    _values(result["OBV"], [publish(value) for value in levels])
+    _values(result["OBV_min_2"], [None, publish(levels[0]), publish(levels[2])])
+    _values(result["OBV_max_2"], [None, publish(levels[1]), publish(levels[1])])
+    fast = Fraction(1, 2)
+    slow = Fraction(1, 3)
+    if mode == "midpoint":
+        slow = fast
+    elif mode in {"trima", "swma"}:
+        slow = Fraction(amount + 1, 4)
+    elif mode == "wma":
+        fast, slow = Fraction(2 - amount, 3), Fraction(3 - amount, 6)
+    elif mode == "ema":
+        fast = Fraction(2 - amount, 3) + Fraction(amount, 6) - Fraction(amount, 3)
+    missing = None if mode == "swma" or not accelerated and mode in {"sma", "midpoint"} else nan
+    middle = Fraction(2 * amount, 3) if mode == "wma" else Fraction(amount, 2)
+    _values(result[names[3]], [missing, float(middle + first), float(fast + first)])
+    _values(result[names[4]], [missing, missing, float(slow + first)])
+    _values(result[names[5]], [0, 0, 0])
+    _values(result[names[6]], [0, 0, 0])
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("narrow", [False, True])
+def test_efi_exact_seed_and_recursive_cancellation(requested: bool, narrow: bool) -> None:
+    _accelerated(requested)
+    if narrow:
+        amount = 2**30
+        source = _source(
+            [-amount, 0, amount, 0, amount - 1], [0, amount, amount, -amount, -amount - 1], pl.Int32, pl.Int32
+        )
+        observations = [amount**2] * 3 + [1 - amount**2]
+    else:
+        amount = 2**62
+        source = _source([0, 1, 2, 3, 2], [0, amount + 1, amount + 1, amount + 1, amount - 1], pl.Int8)
+        observations = [amount + 1] * 3 + [1 - amount]
+    seed = Fraction(sum(observations[:3]), 3)
+    next_value = (seed + observations[-1]) / 2
+    result = _collect(source, ti.efi("close", "volume", length=3, talib=requested), ["EFI_3"], [pl.Float64])
+    _values(result["EFI_3"], [nan, nan, nan, float(seed), float(next_value)])
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_pvol_static_product_and_direction(signed: bool) -> None:
+    maximum = 2**64 - 1
+    vectors = [
+        (_source([100, 110], [100, 100], pl.Int8, pl.Int8), [10000, 11000], [0, 11000], pl.Int16, pl.Int32),
+        (_source([127, -128], [8, 8], pl.Int8, pl.Int8), [1016, -1024], [0, 1024], pl.Int16, pl.Int32),
+        (
+            _source([maximum, maximum - 1], [maximum, maximum], pl.UInt64, pl.UInt64),
+            [maximum**2, (maximum - 1) * maximum],
+            [0, -float((maximum - 1) * maximum)],
+            pl.UInt128,
+            pl.Float64,
+        ),
+    ]
+    for source, raw, with_sign, raw_dtype, signed_dtype in vectors:
+        result = _collect(
+            source, ti.pvol("close", "volume", signed=signed), ["PVOL"], [signed_dtype if signed else raw_dtype]
+        )
+        _values(result["PVOL"], with_sign if signed else raw)
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_obv_keeps_backend_nonfinite_and_gap_rules(requested: bool) -> None:
+    accelerated = _accelerated(requested)
+    nonfinite = _source([3, nan, 1, float("inf"), float("inf"), 1], [1, 2, 3, 4, 5, 6], pl.Float32)
+    missing = _source([3, 1, 2, 3, None, 2, 3], [None, 7, 8, None, 10, 11, 12])
+    expression = ti.obv("close", "volume", talib=requested)
+    output_type = pl.Float64 if accelerated else pl.Int128
+    result = _collect(nonfinite, expression, ["OBV"], [output_type])
+    _values(result["OBV"], [1.0, 1.0, 1.0, 5.0, 5.0, -1.0] if accelerated else [0, 2, 5, 9, 14, 8])
+    result = _collect(missing, expression, ["OBV"], [output_type])
+    _values(result["OBV"], [nan, 7.0, 15.0, nan, nan, nan, nan] if accelerated else [None, 0, 8, None, 8, 8, 20])
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_aobv_exact_grouped_chunked_levels(requested: bool, offset: int) -> None:
+    accelerated = _accelerated(requested)
+    amount = 2**62
+    left = _source([0, 1, 0], [0, amount, 2 * amount - 1]).with_columns(pl.lit("left").alias("group"))
+    right = _source([0, 1, 0], [1, amount, 2 * amount - 1]).with_columns(pl.lit("right").alias("group"))
+    source = pl.concat([left, right], rechunk=False)
+    assert source["close"].n_chunks() == 2
+    formulas = ti.aobv("close", "volume", fast=2, slow=3, mamode="sma", talib=requested, offset=offset)
+    output = source.lazy().select([expr.over("group") for expr in formulas]).collect()
+    missing = nan if accelerated else None
+    expected = pl.Series([missing, missing, 1 / 3], dtype=pl.Float64).shift(offset).to_list()
+    expected.extend(pl.Series([missing, missing, 4 / 3 if accelerated else 1 / 3], dtype=pl.Float64).shift(offset))
+    _values(output["OBVs_3"], expected)
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("mode", MODES + ("unrecognized",))
+def test_efi_preserves_each_reduction_boundary(requested: bool, mode: str) -> None:
+    accelerated = _accelerated(requested)
+    source = _source([0, 2**63 - 1, 1], [1, 1, 1])
+    result = _collect(
+        source, ti.efi("close", "volume", length=2, mamode=mode, talib=requested), ["EFI_2"], [pl.Float64]
+    )
+    final = float(Fraction(3 - 2**63, 3)) if mode == "wma" else 0.5
+    unavailable = None if mode == "swma" or not accelerated and mode in ("sma", "midpoint") else nan
+    _values(result["EFI_2"], [unavailable, unavailable, final])
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_efi_gap_and_unstable_seed(requested: bool) -> None:
+    accelerated = _accelerated(requested)
+    source = _source([0, 1, 2, 3, 4, 5, 6], [0, 4, 8, None, 2, 9, 10])
+    expression = ti.efi("close", "volume", length=2, talib=requested)
+    result = source.select(expression)
+    if not accelerated:
+        _values(
+            result["EFI_2"],
+            [nan, nan, 6.0, 6.0, float(Fraction(10, 3)), float(Fraction(64, 9)), float(Fraction(244, 27))],
+        )
+        return
+
+    import talib
+
+    _values(result["EFI_2"], [nan, nan, 6.0, nan, nan, nan, nan])
+    previous = talib.get_unstable_period("EMA")
+    complete = _source([0, 1, 2, 3, 4, 5, 6], [0, 3, 3, 3, 1, -2, 4])
+    try:
+        talib.set_unstable_period("EMA", 2)
+        result = complete.select(ti.efi("close", "volume", length=3, talib=True))
+        _values(result["EFI_3"], [nan, nan, nan, nan, nan, 0.0, 2.0])
+    finally:
+        talib.set_unstable_period("EMA", previous)
+
+
+OPTIONAL_MODES = ("dema", "fwma", "hma", "linreg", "pwma", "rma", "sinwma", "ssf", "t3", "tema", "vidya")
+
+
+@pytest.mark.parametrize("mode", OPTIONAL_MODES)
+def test_optional_wide_volume_smoothers_keep_legacy_input(mode: str) -> None:
+    # The product wraps under the old Int32 arithmetic even when the original
+    # sources are both 32-bit. The optional signal retains that old input.
+    scale = 2**30
+    source = _source([0, scale, 0, -scale, 0] * 8, [scale] * 40, pl.Int32, pl.Int32)
+    old_product = pl.col("close").diff() * pl.col("volume")
+    expr = ti.efi("close", "volume", length=3, mamode=mode, talib=False)
+    assert (
+        source.select(expr)
+        .to_series()
+        .equals(source.select(ti.ma(mode, old_product, 3, talib=False)).to_series(), check_names=False)
+    )
+
+
+@pytest.mark.parametrize("mode", OPTIONAL_MODES)
+def test_optional_narrow_volume_smoothers_receive_exact_terms(mode: str) -> None:
+    source = _source([100, 110, -128, 127, -100, -97, 90, 80, 110, 30, 31, -2] * 4, [100] * 48, pl.Int8, pl.Int8)
+    exact = pl.col("close").cast(pl.Float64).diff() * pl.col("volume").cast(pl.Float64)
+    expr = ti.efi("close", "volume", length=3, mamode=mode, talib=False)
+    assert (
+        source.select(expr)
+        .to_series()
+        .equals(source.select(ti.ma(mode, exact, 3, talib=False)).to_series(), check_names=False)
+    )
+
+
+def test_pvol_mixed_integer_rails_null_and_gap_direction() -> None:
+    max_uint = 2**64 - 1
+    max_int = 2**63 - 1
+    min_int = -(2**63)
+    source = _source(
+        [min_int, max_int, None, min_int, min_int], [max_uint, max_uint, max_uint, None, max_uint], pl.Int64, pl.UInt64
+    )
+    result = _collect(source, ti.pvol("close", "volume"), ["PVOL"], [pl.Int128])
+    _values(result["PVOL"], [min_int * max_uint, max_int * max_uint, None, None, min_int * max_uint])
+    result = _collect(source, ti.pvol("close", "volume", signed=True), ["PVOL"], [pl.Int128])
+    _values(result["PVOL"], [0, max_int * max_uint, None, None, 0])
+    mixed = _source([2**63, 2**63 + 1, 2**63], [0.0, 3.0, 5.0], pl.UInt64, pl.Float32)
+    result = mixed.select(ti.pvol("close", "volume", signed=True))
+    _values(result["PVOL"], [0.0, float((2**63 + 1) * 3), -float(2**63 * 5)])
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.parametrize("mode", OPTIONAL_MODES)
+def test_aobv_optional_wide_levels_and_active_flags(requested: bool, mode: str) -> None:
+    accelerated = _accelerated(requested)
+    from polars_ti.trend.long_run import long_run
+    from polars_ti.trend.short_run import short_run
+
+    maximum = 2**63 - 1
+    close = [0, 1, 2, 1, 0] * 12
+    volumes = [1] + [maximum] * (len(close) - 1)
+    source = _source(close, volumes)
+    levels = [1 if accelerated else 0]
+    for price, prior, amount in zip(close[1:], close[:-1], volumes[1:], strict=True):
+        direction = (price > prior) - (price < prior)
+        levels.append(levels[-1] + direction * amount)
+    if accelerated:
+        import talib
+
+        historical = talib.OBV(
+            source["close"].cast(pl.Float64).to_numpy(), source["volume"].cast(pl.Float64).to_numpy()
+        )
+    else:
+        historical = [(value + 2**63) % 2**64 - 2**63 for value in levels]
+    history = pl.DataFrame({"level": historical})
+    fast = ti.ma(mode, "level", 2, talib=requested)
+    slow = ti.ma(mode, "level", 3, talib=requested)
+    expected = history.select(fast.alias("fast"), slow.alias("slow"), long_run(fast, slow), short_run(fast, slow))
+    result = source.select(ti.aobv("close", "volume", 2, 3, mamode=mode, talib=requested))
+    _values(result["OBV"], [float(level) for level in levels] if accelerated else levels)
+    for actual, control in zip(list(result)[3:], expected, strict=True):
+        assert actual.equals(control, check_names=False)
+
+
+@pytest.mark.parametrize("dtype", [pl.UInt128, pl.Null])
+def test_obv_excluded_original_price_preserves_native_route(dtype: pl.DataType) -> None:
+    values = [3, 1, 2] if dtype == pl.UInt128 else [None, None, None]
+    source = _source(values, [1, 2, 3], dtype)
+    native = _collect(source, ti.obv("close", "volume", talib=False), ["OBV"], [pl.Int64])
+    _values(native["OBV"], [0, 2, 5] if dtype == pl.UInt128 else [None] * 3)
+    if Imports["talib"] and dtype == pl.Null:
+        actual_c = _collect(source, ti.obv("close", "volume", talib=True), ["OBV"], [pl.Float64])
+        _values(actual_c["OBV"], [nan] * 3)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Decimal(20, 2), pl.Null])
+def test_pvol_preserves_legacy_float_weak_literal_and_compound_expressions(signed: bool, dtype: pl.DataType) -> None:
+    close, amount = pl.col("close"), pl.col("volume")
+    source = _source([None] * 4 if dtype == pl.Null else [0, 1, 2, 3], [1, 2, 3, 4], dtype, pl.Float32)
+    price = close / 2.0
+    for left, right in ((price, amount), (amount * 1.001, price), (pl.lit(2), price)):
+        # Preserve weak literal coercion and the floor's planned vs collected dtype.
+        legacy = left * right
+        if signed:
+            difference = left.diff()
+            sign = pl.when(difference > 0).then(1).when(difference < 0).then(-1).otherwise(0).fill_null(1)
+            legacy *= sign
+        expected = source.lazy().select(legacy.alias("PVOL"))
+        actual = source.lazy().select(ti.pvol(left, right, signed=signed))
+        assert actual.collect_schema() == expected.collect_schema()
+        for engine in ("auto", "streaming"):
+            assert actual.collect(engine=engine).equals(expected.collect(engine=engine))
+        group = source.with_columns(pl.Series("group", [1, 1, 2, 2]))
+        assert group.select(ti.pvol(left, right, signed=signed).over("group")).equals(
+            group.select(legacy.alias("PVOL").over("group"))
+        )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_efi_empty_with_declared_integer_schema(mode: str) -> None:
+    source = _source([], [], pl.Int8, pl.UInt64)
+    result = _collect(source, ti.efi("close", "volume", length=2, mamode=mode, talib=False), ["EFI_2"], [pl.Float64])
+    assert result.height == 0
+
+
+@pytest.mark.skipif(not Imports["talib"], reason="actual C OBV seeds and NaN levels")
+@pytest.mark.parametrize(("mode", "fast"), [("swma", 2), ("fwma", 2), ("sma", 1), ("midpoint", 1)])
+def test_aobv_c_levels_keep_nan_for_native_signal_reducers(mode: str, fast: int) -> None:
+    source = _source([3, 1, 2, 3, None, 2, 3], [None, 7, 8, None, 10, 11, 12], pl.Int8, pl.Int8)
+    expected = pl.DataFrame({"level": [nan, 7.0, 15.0, nan, nan, nan, nan]})
+    reference = expected.select(ti.ma(mode, "level", fast), ti.ma(mode, "level", 3))
+    actual = source.select(ti.aobv("close", "volume", fast=fast, slow=3, mamode=mode, talib=True))
+    for candidate, control in zip(list(actual)[3:5], reference, strict=True):
+        assert candidate.equals(control, check_names=False)
+
+
+@pytest.mark.parametrize("dtype", [pl.Boolean, pl.Null])
+def test_efi_keeps_excluded_volume_product_lanes(dtype: pl.DataType) -> None:
+    price, amount = pl.col("close"), pl.col("volume")
+    if dtype == pl.Boolean:
+        volumes = [True, False, True, True, None]
+        source = _source([0, 2, 1, 3, None], volumes, pl.Int64, dtype)
+    else:
+        source = _source([None] * 5, [3, 2, 1, 2, 5], dtype, pl.Int64)
+        price = price / 2.0
+    change = price.diff()
+    efi_expected = source.lazy().select(ti.ma("ema", change * amount, length=2, talib=False).alias("EFI_2"))
+    efi_actual = source.lazy().select(ti.efi(price, amount, length=2, talib=False))
+    assert efi_actual.collect_schema() == efi_expected.collect_schema()
+    for engine in ("auto", "streaming"):
+        assert efi_actual.collect(engine=engine).equals(efi_expected.collect(engine=engine))
+
+
+def test_aobv_uses_archived_native_128bit_volume_formula() -> None:
+    source = _source([0, 2, 1, 3, None], [3, 2, 1, 2, 5], pl.Int64, pl.UInt128)
+    price, amount = pl.col("close"), pl.col("volume")
+    started = (price.is_finite() & amount.is_finite()).fill_null(False).cum_max()
+    change = price.diff()
+    sign = (
+        pl.when(~started.shift().fill_null(False))
+        .then(0)
+        .when(change > 0)
+        .then(1)
+        .when(change < 0)
+        .then(-1)
+        .otherwise(0)
+    )
+    original = pl.when(started).then(sign * amount).cum_sum().alias("OBV")
+    raw = source.lazy().select(original)
+    actual = source.lazy().select(ti.aobv("close", "volume", talib=False, fast=2, slow=3))
+    _values(actual.collect(engine="streaming")["OBV"], raw.collect(engine="streaming")["OBV"].to_list())
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_pvol_scalar_aggregate_preserves_parent_row_count(signed: bool) -> None:
+    source = _source([1.0, 2.0, 4.0], [4, 5, 6], pl.Float64)
+    combinations = (
+        (pl.lit(0.1), pl.col("close").sum(), pl.Float64, 0.0 if signed else 0.1 * 7.0),
+        (pl.col("close").min(), pl.col("close").sum(), pl.Float64, 0.0 if signed else 7.0),
+        (pl.lit(3), pl.col("volume").sum(), pl.Int128, 0 if signed else 45),
+        (pl.col("close").sum(), pl.lit(3), pl.Float64, 0.0 if signed else 21.0),
+    )
+    for price, amount, dtype, expected in combinations:
+        baseline = price * amount
+        if signed:
+            change = price.diff()
+            baseline *= pl.when(change > 0).then(1).when(change < 0).then(-1).otherwise(0).fill_null(1)
+        old = source.lazy().select(baseline.alias("PVOL"))
+        candidate = source.lazy().select(ti.pvol(price, amount, signed=signed))
+        assert candidate.collect_schema()["PVOL"] == dtype
+        for engine in ("auto", "streaming"):
+            prior = old.collect(engine=engine)
+            computed = candidate.collect(engine=engine)
+            assert computed.dtypes == [dtype]
+            # The floor's streaming optimizer can broadcast the original
+            # signed real literal over the frame. Preserve its actual shape.
+            _values(computed["PVOL"], [expected] * prior.height)
+
+
+def test_obv_compound_null_volume_retains_original_engine_dtype() -> None:
+    source = _source([1, 2, 3], [None] * 3, pl.Int64, pl.Null)
+    price, amount = pl.col("close"), pl.col("volume") / 2.0
+    start = (price.is_finite() & amount.is_finite()).fill_null(False).cum_max()
+    change = price.diff()
+    sign = (
+        pl.when(~start.shift().fill_null(False)).then(0).when(change > 0).then(1).when(change < 0).then(-1).otherwise(0)
+    )
+    original = pl.when(start).then(sign * amount).cum_sum().alias("OBV")
+    archived = source.lazy().select(original)
+    actual = source.lazy().select(ti.obv(price, amount, talib=False))
+    assert actual.collect_schema() == archived.collect_schema()
+    for engine in ("auto", "streaming"):
+        expected = archived.collect(engine=engine)
+        computed = actual.collect(engine=engine)
+        assert computed.dtypes == expected.dtypes
+        assert computed.equals(expected)
+
+
+def _legacy_aobv(price: pl.Expr, volume: pl.Expr, mode: str) -> list[pl.Expr]:
+    from polars_ti.trend.long_run import long_run
+    from polars_ti.trend.short_run import short_run
+
+    started = (price.is_finite() & volume.is_finite()).fill_null(False).cum_max()
+    change = price.diff()
+    side = (
+        pl.when(~started.shift(1).fill_null(False))
+        .then(0)
+        .when(change > 0)
+        .then(1)
+        .when(change < 0)
+        .then(-1)
+        .otherwise(0)
+    )
+    raw = pl.when(started).then(side * volume).cum_sum()
+    fast = ti.ma(mode, raw, 2, talib=False)
+    slow = ti.ma(mode, raw, 3, talib=False)
+    return [
+        raw.alias("OBV"),
+        raw.rolling_min(2, min_samples=2).alias("OBV_min_2"),
+        raw.rolling_max(2, min_samples=2).alias("OBV_max_2"),
+        fast.alias(f"OBV{mode[0]}_2"),
+        slow.alias(f"OBV{mode[0]}_3"),
+        long_run(fast, slow, 2).alias("AOBV_LR_2"),
+        short_run(fast, slow, 2).alias("AOBV_SR_2"),
+    ]
+
+
+def _assert_legacy_projection(
+    source: pl.DataFrame,
+    candidate: list[pl.Expr],
+    baseline: list[pl.Expr],
+    *,
+    cold_streaming: bool = False,
+) -> None:
+    actual, original = source.lazy().select(candidate), source.lazy().select(baseline)
+    schema = original.collect_schema()
+    assert actual.collect_schema() == schema
+
+    def compare_frames(checked: pl.DataFrame, expected: pl.DataFrame) -> None:
+        assert checked.columns == expected.columns
+        assert checked.height == expected.height
+        assert checked.dtypes == expected.dtypes
+        assert checked.equals(expected)
+
+    def compare(
+        checked_query: pl.LazyFrame, original_query: pl.LazyFrame, engine: Literal["auto", "streaming"]
+    ) -> None:
+        try:
+            expected = original_query.collect(engine=engine)
+        except (
+            pl.exceptions.ShapeError,
+            pl.exceptions.InvalidOperationError,
+            pl.exceptions.PanicException,
+            TypeError,
+        ) as exc:
+            with pytest.raises(type(exc)):
+                checked_query.collect(engine=engine)
+        else:
+            compare_frames(checked_query.collect(engine=engine), expected)
+
+    for engine in ("auto", "streaming"):
+        compare(actual, original, engine)
+    if cold_streaming:
+        compare(source.lazy().select(candidate), source.lazy().select(baseline), "streaming")
+
+    try:
+        expected = source.select(baseline)
+    except (
+        pl.exceptions.ShapeError,
+        pl.exceptions.InvalidOperationError,
+        pl.exceptions.PanicException,
+        TypeError,
+    ) as exc:
+        with pytest.raises(type(exc)):
+            source.select(candidate)
+    else:
+        compare_frames(source.select(candidate), expected)
+
+
+@pytest.mark.parametrize("indicator", ["efi", "aobv"])
+def test_grouped_real_midpoint_preserves_scalar_projection(indicator: str) -> None:
+    frame = _source([1, 2, 3, 4], [3, 4, 5, 6], pl.Float32, pl.Float64).with_columns(
+        pl.Series("group", ["a", "a", "b", "b"])
+    )
+    price, amount = pl.col("close").mean(), pl.col("volume").max()
+    if indicator == "efi":
+        outputs = [ti.efi(price, amount, length=2, mamode="midpoint", talib=False)]
+        historical = [ti.ma("midpoint", price.diff() * amount, length=2, talib=False).alias("EFI_2")]
+    else:
+        outputs = ti.aobv(price, amount, fast=2, slow=3, mamode="midpoint", talib=False)
+        historical = _legacy_aobv(price, amount, "midpoint")
+    for output, prior in zip(outputs, historical, strict=True):
+        _assert_legacy_projection(frame, [output.over("group")], [prior.over("group")])
+    _assert_legacy_projection(
+        frame, [output.over("group") for output in outputs], [prior.over("group") for prior in historical]
+    )
+
+
+@pytest.mark.parametrize("indicator", ["efi", "aobv", "pvol"])
+def test_lazy_aggregate_volume_outputs_keep_archived_shape(indicator: str) -> None:
+    dtype = pl.Int64 if indicator == "pvol" else pl.Float32
+    frame = _source([2, 6, 1, 8, 5], [3, 1, 4, 7, 2], dtype, dtype)
+    price, amount = pl.col("close").sum(), pl.col("volume").max()
+    if indicator == "pvol":
+        for price, amount in ((price, amount), (pl.col("close").max(), pl.lit(3))):
+            query = frame.lazy().select(ti.pvol(price, amount, signed=True))
+            assert query.collect_schema().dtypes() == [pl.Int128]
+            for engine in ("auto", "streaming"):
+                _values(query.collect(engine=engine)["PVOL"], [0])
+        return
+    if indicator == "efi":
+        outputs = [ti.efi(price, amount, length=2, talib=False)]
+        historical = [ti.ma("ema", price.diff() * amount, length=2, talib=False).alias("EFI_2")]
+    else:
+        outputs = ti.aobv(price, amount, fast=2, slow=3, talib=False)
+        historical = _legacy_aobv(price, amount, "ema")
+    _assert_legacy_projection(frame, outputs, historical)
+
+
+@pytest.mark.parametrize(
+    ("price_dtype", "volume_dtype"), [(pl.Float32, pl.Float32), (pl.Decimal(20, 2), pl.Int64), (pl.UInt128, pl.Int64)]
+)
+def test_signed_pvol_filtered_excluded_paths_preserve_engine_errors(
+    price_dtype: pl.DataType, volume_dtype: pl.DataType
+) -> None:
+    frame = _source([2, 6, 1, 8, 5], [3, 1, 4, 7, 2], price_dtype, volume_dtype).with_columns(
+        pl.Series("selected", [True, False, True, True, False])
+    )
+    price, amount = pl.col("close").filter("selected"), pl.col("volume").filter("selected")
+    change = price.diff()
+    sign = pl.when(change > 0).then(1).when(change < 0).then(-1).otherwise(0).fill_null(1)
+    _assert_legacy_projection(frame, [ti.pvol(price, amount, signed=True)], [(price * amount * sign).alias("PVOL")])
+
+
+def test_scalar_integral_efi_does_not_invent_observations() -> None:
+    frame = _source([2, 6, 1, 8, 5], [3, 1, 4, 7, 2])
+    price, amount = pl.col("close").sum(), pl.col("volume").max()
+    result = _collect(frame, ti.efi(price, amount, length=2, talib=False), ["EFI_2"], [pl.Float64])
+    _values(result["EFI_2"], [nan])
+
+
+def test_scalar_aggregate_with_literal_series_keeps_series_length() -> None:
+    frame = _source([1, 4, 3, 6, 2, 8], [3, 4, 5, 6, 7, 8], pl.Float32, pl.Float32)
+    price, amount = pl.lit(pl.Series([1.0, 2.0], dtype=pl.Float32)), pl.col("volume").sum()
+    outputs, historical = ti.aobv(price, amount, fast=2, slow=3, talib=False), _legacy_aobv(price, amount, "ema")
+    _assert_legacy_projection(frame, outputs, historical)
+
+
+@pytest.mark.parametrize("mode", ["ema", "midpoint"])
+def test_grouped_aobv_excluded_compound_volume_keeps_engine_schema(mode: str) -> None:
+    frame = _source([0, 2, 1, 3, None], [None] * 5, pl.Int64, pl.Null).with_columns(pl.Series("group", ["all"] * 5))
+    price, amount = pl.col("close"), pl.col("volume") / 2.0
+    outputs = ti.aobv(price, amount, fast=2, slow=3, mamode=mode, talib=False)
+    historical = _legacy_aobv(price, amount, mode)
+    _assert_legacy_projection(
+        frame, [output.over("group") for output in outputs], [prior.over("group") for prior in historical]
+    )
+
+
+def test_signed_pvol_filtered_uint64_use_exact_directions_on_all_engines() -> None:
+    maximum = 2**64 - 1
+    frame = _source([maximum - 1, 0, maximum, 1, 3], [maximum, 3, 3, 5, 10], pl.UInt64, pl.UInt64)
+    frame = frame.with_columns(pl.Series("selected", [True, False, True, True, False]))
+    price, amount = pl.col("close").filter("selected"), pl.col("volume").filter("selected")
+    result = _collect(frame, ti.pvol(price, amount, signed=True), ["PVOL"], [pl.Float64])
+    _values(result["PVOL"], [0.0, float(3 * maximum), -5.0])
+
+
+@pytest.mark.parametrize("filter_first", [False, True])
+def test_signed_pvol_filtered_fractional_decimal_keeps_original_direction(filter_first: bool) -> None:
+    frame = pl.DataFrame(
+        {
+            "close": pl.Series(
+                [Decimal(".01"), Decimal(".02"), Decimal(".03"), Decimal(".02"), Decimal(".01")],
+                dtype=pl.Decimal(20, 2),
+            ),
+            "volume": [3, 1, 4, 7, 2],
+            "selected": [True, False, True, True, False],
+        }
+    )
+    raw, amount = pl.col("close"), pl.col("volume").filter("selected")
+    price = raw.filter("selected") / 3.0 if filter_first else (raw / 3.0).filter("selected")
+    change = price.diff()
+    direction = pl.when(change > 0).then(1).when(change < 0).then(-1).otherwise(0).fill_null(1)
+    _assert_legacy_projection(
+        frame, [ti.pvol(price, amount, signed=True)], [(price * amount * direction).alias("PVOL")]
+    )
+
+
+@pytest.mark.parametrize("layout", ["aggregates", "filtered", "series"])
+def test_real_midpoint_preserves_shortened_projection_in_all_engines(layout: str) -> None:
+    frame = _source([2, 3, 4, 5, 6], [6, 5, 4, 3, 2], pl.Float32, pl.Float64)
+    price, amount = pl.col("close"), pl.col("volume")
+    if layout == "aggregates":
+        price, amount = price.sum(), amount.max()
+    elif layout == "filtered":
+        above = price > 3
+        price, amount = price.filter(above), amount.filter(above)
+    else:
+        price, amount = pl.lit(pl.Series([2.0, 3.0], dtype=pl.Float32)), amount.max()
+    actual = ti.aobv(price, amount, fast=2, slow=3, mamode="midpoint", talib=False)
+    expected = _legacy_aobv(price, amount, "midpoint")
+    for computed, original in zip(actual, expected, strict=True):
+        _assert_legacy_projection(frame, [computed], [original], cold_streaming=True)
+    _assert_legacy_projection(frame, actual, expected, cold_streaming=True)
+
+
+@pytest.mark.parametrize("price_dtype", [pl.Float32, pl.Decimal(20, 2), pl.UInt128])
+@pytest.mark.parametrize("layout", ["gather", "drop_nulls", "unique", "gather_every", "sorted_head"])
+def test_signed_pvol_original_shortened_paths_preserve_engine_errors(price_dtype: pl.DataType, layout: str) -> None:
+    volume_dtype = pl.Float64 if price_dtype == pl.Float32 else pl.Int64
+    frame = _source([2, None, 3, 4, None, 6, 1], [5, None, 8, 7, None, 2, 11], price_dtype, volume_dtype)
+
+    def shorten(expr: pl.Expr) -> pl.Expr:
+        if layout == "gather":
+            return expr.gather([0, 2, 3])
+        if layout == "drop_nulls":
+            return expr.drop_nulls()
+        if layout == "unique":
+            return expr.unique(maintain_order=True)
+        if layout == "gather_every":
+            return expr.gather_every(2)
+        return expr.sort().head(4)
+
+    source = pl.col("close")
+    if price_dtype == pl.Decimal(20, 2):
+        source = source / 2.0
+    price, amount = shorten(source), shorten(pl.col("volume"))
+    change = price.diff()
+    direction = pl.when(change > 0).then(1).when(change < 0).then(-1).otherwise(0).fill_null(1)
+    _assert_legacy_projection(
+        frame, [ti.pvol(price, amount, signed=True)], [(price * amount * direction).alias("PVOL")], cold_streaming=True
+    )
+
+
+@pytest.mark.parametrize(("dtype", "expected"), [(pl.Int8, pl.Int64), (pl.UInt64, pl.Float64)])
+def test_signed_pvol_supported_scalar_aggregates_preserve_one_row(dtype: pl.DataType, expected: pl.DataType) -> None:
+    if dtype == pl.Int8:
+        frame = _source([2, 6, 1, 8, 5], [5, 8, 7, 2, 11], dtype, dtype)
+        price, amount = pl.col("close").max(), pl.lit(3)
+    else:
+        frame = _source([2, None, 3, 4, None, 6, 1], [5, None, 8, 7, None, 2, 11], dtype, dtype)
+        price, amount = pl.col("close").first(), pl.col("volume").sum()
+    _values(_collect(frame, ti.pvol(price, amount, signed=True), ["PVOL"], [expected])["PVOL"], [0])
+
+
+@pytest.mark.parametrize(
+    ("indicator", "price_dtype", "volume_dtype"),
+    [
+        ("efi", pl.Int16, pl.Int16),
+        ("efi", pl.Int8, pl.Float32),
+        ("aobv", pl.Int16, pl.Int16),
+        ("aobv", pl.Int8, pl.Float32),
+        ("aobv", pl.Float32, pl.Int16),
+    ],
+)
+def test_grouped_eligible_midpoint_keeps_scalar_availability(
+    indicator: str, price_dtype: pl.DataType, volume_dtype: pl.DataType
+) -> None:
+    frame = _source([1, 2, 3, 4], [3, 4, 5, 6], price_dtype, volume_dtype).with_columns(
+        pl.Series("group", ["a", "a", "b", "b"])
+    )
+    price, amount = pl.col("close").sum(), pl.col("volume").max()
+    if indicator == "efi":
+        expressions = [ti.efi(price, amount, 2, mamode="midpoint", talib=False)]
+        fields = {"EFI_2": [None] * 4}
+        dtypes = [pl.Float64]
+    else:
+        expressions = ti.aobv(price, amount, fast=2, slow=3, mamode="midpoint", talib=False)
+        fields = {
+            "OBV": [0] * 4,
+            "OBV_min_2": [None] * 4,
+            "OBV_max_2": [None] * 4,
+            "OBVm_2": [None] * 4,
+            "OBVm_3": [None] * 4,
+            "AOBV_LR_2": [0] * 4,
+            "AOBV_SR_2": [0] * 4,
+        }
+        raw_type = pl.Float32 if volume_dtype == pl.Float32 else pl.Int64
+        average_type = pl.Float32 if volume_dtype == pl.Float32 else pl.Float64
+        dtypes = [raw_type] * 3 + [average_type] * 2 + [pl.Int64] * 2
+    outputs = [expr.over("group") for expr in expressions]
+    expected_schema = pl.Schema(dict(zip(fields, dtypes, strict=True)))
+    assert frame.lazy().select(outputs).collect_schema() == expected_schema
+    for group in [outputs, *([expr] for expr in outputs)]:
+        query = frame.lazy().select(group)
+        schema = query.collect_schema()
+        for result in (frame.select(group), query.collect(), query.collect(engine="streaming")):
+            assert result.columns == schema.names()
+            assert result.dtypes == schema.dtypes()
+            for name in result.columns:
+                _values(result[name], fields[name])
+
+
+def _container_frame(price_type: pl.DataType = pl.Float32, volume_type: pl.DataType = pl.Float64) -> pl.DataFrame:
+    return _source(
+        [None] * 6 if price_type == pl.Null else [1, 4, 5, 2, 1, 3],
+        [None] * 6 if volume_type == pl.Null else [2, 3, 4, 2, 7, 3],
+        price_type,
+        volume_type,
+    ).with_columns(pl.Series("group", [0, 1] * 3))
+
+
+@pytest.mark.parametrize("scale", [2, 6])
+def test_native_obv_and_aobv_preserve_decimal_subscale_direction(scale: int) -> None:
+    prices = (
+        ["1.02", "1.03", "1.04", "1.03", "1.02", "1.03", "0.01", "0.03"]
+        if scale == 2
+        else ["1.000002", "1.000003", "1.000004", "1.000003", "1.000002", "1.000003", "0.000001", "0.000003"]
+    )
+    frame = pl.DataFrame(
+        {
+            "group": [0] * 4 + [1] * 4,
+            "close": pl.Series(list(map(Decimal, prices)), dtype=pl.Decimal(20, scale)),
+            "volume": pl.Series([3, 4, 5, 6, 7, 8, 9, 10], dtype=pl.Float32),
+        }
+    )
+    close, volume = pl.col("close") / 2.0, pl.col("volume")
+    raw = ti.obv(close, volume, talib=False)
+    aobv = ti.aobv(close, volume, fast=2, slow=3, mamode="midpoint", talib=False)
+    historical = _legacy_aobv(close, volume, "midpoint")
+    for grouped in (False, True):
+        for fields, expected in (([raw], historical[:1]), (aobv, historical)):
+            actual = [field.over("group") for field in fields] if grouped else fields
+            original = [field.over("group") for field in expected] if grouped else expected
+            _assert_legacy_projection(frame, actual, original, cold_streaming=True)
+    _values(frame.select(raw.over("group"))["OBV"], [0, 4, 9, 3, 0, 8, -1, 9])
+    _assert_legacy_projection(
+        frame, ti.aobv(close, volume, fast=2, slow=3, mamode="sma", talib=False), _legacy_aobv(close, volume, "sma")
+    )
+
+
+@pytest.mark.parametrize("divide_price", [False, True])
+def test_native_midpoint_efi_retains_grouped_physical_null_dtype(divide_price: bool) -> None:
+    frame = _container_frame(pl.Null, pl.Null)
+    price, volume = pl.col("close"), pl.col("volume") / 2.0
+    if divide_price:
+        price = price / 2.0
+    actual = ti.efi(price, volume, 2, mamode="midpoint", talib=False)
+    expected = ti.ma("midpoint", price.diff() * volume, 2, talib=False).alias("EFI_2")
+    for build in (
+        lambda source, value: source.select(value),
+        lambda source, value: source.select(value.over("group")),
+        lambda source, value: source.group_by("group", maintain_order=True).agg(value),
+    ):
+        assert_frame_equal(build(frame, actual), build(frame, expected), check_exact=True)
+        for engine in ("auto", "streaming"):
+            for primed in (False, True):
+                left, right = build(frame.lazy(), actual), build(frame.lazy(), expected)
+                if primed:
+                    assert left.collect_schema() == right.collect_schema()
+                assert_frame_equal(left.collect(engine=engine), right.collect(engine=engine), check_exact=True)
+
+
+@pytest.mark.parametrize(("scale", "divisor"), [(2, 2.0), (5, 3.0), (9, 2.0)])
+def test_grouped_sma_aobv_on_decimal_expression_preserves_full_projection(scale: int, divisor: float) -> None:
+    divisor_of_inputs = Decimal(10) ** scale
+    prices = [Decimal(10**scale + cents) / divisor_of_inputs for cents in (2, 3, 4, 3, 2, 5)]
+    frame = pl.DataFrame(
+        {
+            "group": [0, 1, 0, 1, 0, 1],
+            "price": pl.Series(prices, dtype=pl.Decimal(20, scale)),
+            "volume": pl.Series([3, 4, 5, 6, 7, 8], dtype=pl.Float32),
+        }
+    )
+    outputs = ti.aobv(pl.col("price") / divisor, "volume", fast=2, slow=3, mamode="sma", talib=False)
+    expected = pl.DataFrame(
+        {
+            "group": [0, 1],
+            "OBV": pl.Series([[0.0, 5.0, -2.0], [0.0, 0.0, 8.0]], dtype=pl.List(pl.Float32)),
+            "OBV_min_2": pl.Series([[None, 0.0, -2.0], [None, 0.0, 0.0]], dtype=pl.List(pl.Float32)),
+            "OBV_max_2": pl.Series([[None, 5.0, 5.0], [None, 0.0, 8.0]], dtype=pl.List(pl.Float32)),
+            "OBVs_2": [[None, 2.5, 1.5], [None, 0.0, 4.0]],
+            "OBVs_3": [[None, None, 1.0], [None, None, 8 / 3]],
+            "AOBV_LR_2": [[0, 0, 0], [0, 0, 0]],
+            "AOBV_SR_2": [[0, 0, 0], [0, 0, 0]],
+        }
+    )
+    for indices in ((0,), (3,), (0, 3), tuple(range(7))):
+        fields = [outputs[index] for index in indices]
+        baseline = expected.select("group", *(expected.columns[index + 1] for index in indices))
+        assert_frame_equal(frame.group_by("group", maintain_order=True).agg(fields), baseline, check_exact=True)
+        for engine in ("auto", "streaming"):
+            for primed in (False, True):
+                query = frame.lazy().group_by("group", maintain_order=True).agg(fields)
+                if primed:
+                    assert query.collect_schema() == baseline.schema
+                assert_frame_equal(query.collect(engine=engine), baseline, check_exact=True)
+
+
+@pytest.mark.skipif(not Imports["talib"], reason="requires the actual TA-Lib binding")
+@pytest.mark.parametrize(
+    ("period", "error", "message"),
+    [(100_001, Exception, "TA_BAD_PARAM"), (2**31, OverflowError, "too large")],
+)
+@pytest.mark.parametrize("indicator", ["efi", "aobv"])
+def test_c_volume_signal_preserves_large_period_binding_errors(
+    period: int, error: type[Exception], message: str, indicator: str
+) -> None:
+    import numpy as np
+    import talib
+
+    with pytest.raises(error, match=message) as binding:
+        talib.EMA(np.zeros(1, dtype=np.float64), timeperiod=period)
+
+    source = _source([0, 2, 1, 3], [1, 2, 3, 4])
+    if indicator == "aobv":
+        fields = ti.aobv("close", "volume", fast=period, slow=period, mamode="ema", talib=True)
+        _values(source.select(fields[0])["OBV"], [1.0, 3.0, 0.0, 4.0])
+        expression = fields[3]
+    else:
+        expression = ti.efi("close", "volume", length=period, mamode="ema", talib=True)
+    with pytest.raises(type(binding.value), match=message):
+        source.select(expression)

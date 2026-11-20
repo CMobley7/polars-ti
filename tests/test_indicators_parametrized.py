@@ -90,7 +90,11 @@ def test_indicator_runs_and_has_output(df, name):
     any_finite = False
     for c in cols:
         s = flat[c]
-        if s.dtype.is_numeric():
+        if s.dtype in (pl.Int128, pl.UInt128):
+            if s.null_count() < s.len():
+                any_finite = True
+                break
+        elif s.dtype.is_numeric():
             if bool(np.any(np.isfinite(s.to_numpy().astype(float)))):
                 any_finite = True
                 break
@@ -108,7 +112,9 @@ def test_indicator_deterministic(df, name):
     assert r1.columns == r2.columns, f"{name}: column set not deterministic"
     for c in r1.columns:
         a, b = r1[c], r2[c]
-        if a.dtype.is_numeric():
+        if a.dtype in (pl.Int128, pl.UInt128):
+            assert a.equals(b, check_dtypes=True), f"{name}: column {c} not deterministic"
+        elif a.dtype.is_numeric():
             assert np.array_equal(a.to_numpy().astype(float), b.to_numpy().astype(float), equal_nan=True), (
                 f"{name}: column {c} not deterministic"
             )

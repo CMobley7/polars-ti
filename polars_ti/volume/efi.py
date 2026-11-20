@@ -3,10 +3,19 @@
 # Polars EFI (Elder's Force Index) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._validate import v_expr, v_pos_int
+from polars_ti.utils._volume import (
+    align_midpoint_shape,
+    change_product_bound,
+    change_terms,
+    correct_price_volume,
+    real_change_product,
+    volume_projection,
+    volume_types,
+)
+from polars_ti.utils._volume_ma import exact_volume_mode, uses_native_midpoint, volume_average
 
 
 def efi(
@@ -48,8 +57,39 @@ def efi(
     # EFI = MA(close.diff(drift) * volume, length)
     # Honor the requested talib mode so the native path uses the native EMA
     # (with its NaN-tolerant pandas-ta seed), not TA-Lib's EMA.
-    pv_diff = close_expr.diff(drift) * volume_expr
-    efi_expr = ma(name=mamode, source=pv_diff, length=length, talib=talib)
+    supported, integer_close, integer_volume = volume_types(close_expr, volume_expr)
+    corrected = supported & integer_close
+    if not exact_volume_mode(mamode):
+        corrected &= ~integer_volume
+    pv_diff = pl.when(~corrected).then(close_expr).diff(drift) * volume_expr
+    real = real_change_product(close_expr, volume_expr, drift, pv_diff)
+    private = change_terms(close_expr, volume_expr, drift)
+    efi_expr = volume_average(
+        close_expr,
+        volume_expr,
+        private,
+        ma(mamode, real, length, talib=talib),
+        mamode,
+        length,
+        talib,
+        change_product_bound,
+    )
+
+    historical = ma(mamode, close_expr.diff(drift) * volume_expr, length, talib=talib)
+    native_midpoint = uses_native_midpoint(mamode, length, talib)
+    if native_midpoint:
+        efi_expr = align_midpoint_shape(efi_expr, close_expr, volume_expr)
+
+    def both_null(price_type: pl.DataType, amount_type: pl.DataType) -> bool:
+        return price_type == amount_type == pl.Null
+
+    select = volume_projection(
+        close_expr,
+        volume_expr,
+        correct_price_volume,
+        retain_historical_dtype=both_null if native_midpoint else None,
+    )
+    efi_expr = select(efi_expr, historical)
 
     if offset != 0:
         efi_expr = efi_expr.shift(offset)

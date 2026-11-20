@@ -5,7 +5,18 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr, v_pos_int
+from polars_ti.maps import Imports
+from polars_ti.utils._validate import v_expr, v_pos_int, v_talib
+from polars_ti.utils._volume import (
+    MAX_ROWS,
+    integral_dtype,
+    integer_magnitude,
+    supported_dtype,
+    volume_projection,
+    volume_types,
+)
+from polars_ti.utils._volume_ma import exact_volume_mode, uses_native_midpoint, volume_average
+from polars_ti.volume.obv import _c_obv, _native_obv, obv
 
 
 def aobv(
@@ -40,7 +51,6 @@ def aobv(
     Returns:
         list[pl.Expr]: List of expressions [OBV, OBV_min, OBV_max, OBV_fast, OBV_slow, LR, SR]
     """
-    from polars_ti.volume.obv import obv
     from polars_ti.ma import ma
     from polars_ti.trend.long_run import long_run
     from polars_ti.trend.short_run import short_run
@@ -59,20 +69,92 @@ def aobv(
 
     _mode = mamode.lower()[0] if len(mamode) else ""
 
-    # Build OBV base
-    obv_expr = obv(close_expr, volume_expr, talib=talib, offset=0)
+    accelerated = Imports["talib"] and v_talib(talib)
+    native_midpoint = not accelerated and uses_native_midpoint(mamode, slow, talib)
+    if native_midpoint and MAX_ROWS <= 2**32 - 1:
+        # Native levels are exact and the sum of two extrema fits Int128.
+        # A single shared raw expression retains the original projection
+        # relationships for grouping and streaming.
+        obv_expr = _native_obv(close_expr, volume_expr, direct_cast=True).alias("OBV")
+        obv_min = obv_expr.rolling_min(window_size=min_lookback, min_samples=min_lookback)
+        obv_max = obv_expr.rolling_max(window_size=max_lookback, min_samples=max_lookback)
+        obv_fast_ma = ma(mamode, obv_expr, fast, talib=talib)
+        obv_slow_ma = ma(mamode, obv_expr, slow, talib=talib)
+        obv_long = long_run(obv_fast_ma, obv_slow_ma, length=run_length)
+        obv_short = short_run(obv_fast_ma, obv_slow_ma, length=run_length)
+    else:
+        obv_expr = obv(close_expr, volume_expr, talib=talib, offset=0)
+        obv_min = obv_expr.rolling_min(window_size=min_lookback, min_samples=min_lookback)
+        obv_max = obv_expr.rolling_max(window_size=max_lookback, min_samples=max_lookback)
+        supported, _, integer_volume = volume_types(close_expr, volume_expr)
+        integral = supported & integer_volume
+        if accelerated:
+            private = _c_obv(close_expr, volume_expr, private=True)
+            legacy = _c_obv(close_expr, volume_expr, exact_volume=False)
+            historical_raw = _c_obv(close_expr, volume_expr, exact_volume=False).alias("OBV")
+        else:
+            private = pl.when(integral).then(obv_expr).cast(pl.Int128, strict=False)
+            legacy_close = pl.when(~integral).then(close_expr) if exact_volume_mode(mamode) else close_expr
+            legacy = _native_obv(legacy_close, volume_expr, exact_volume=False)
+            historical_raw = _native_obv(close_expr, volume_expr, exact_volume=False, exact_price=False).alias("OBV")
 
-    # Build MA expressions on OBV
-    obv_fast_ma = ma(name=mamode, source=obv_expr, length=fast, talib=talib)
-    obv_slow_ma = ma(name=mamode, source=obv_expr, length=slow, talib=talib)
+        def bound(_: pl.DataType, volume_type: pl.DataType) -> int:
+            return MAX_ROWS * integer_magnitude(volume_type)
 
-    # Long/Short run on the MAs
-    obv_long = long_run(obv_fast_ma, obv_slow_ma, length=run_length)
-    obv_short = short_run(obv_fast_ma, obv_slow_ma, length=run_length)
+        def average(length: int) -> pl.Expr:
+            return volume_average(
+                close_expr,
+                volume_expr,
+                private,
+                ma(mamode, legacy, length, talib=talib),
+                mamode,
+                length,
+                talib,
+                bound,
+                levels=True,
+            )
 
-    # Rolling min/max
-    obv_min = obv_expr.rolling_min(window_size=min_lookback, min_samples=min_lookback)
-    obv_max = obv_expr.rolling_max(window_size=max_lookback, min_samples=max_lookback)
+        obv_fast_ma, obv_slow_ma = average(fast), average(slow)
+
+        # Stage the emitted averages once for each flag instead of expanding
+        # the same exact recurrence into each rising and falling comparison.
+        averages = pl.struct(obv_fast_ma.alias("fast"), obv_slow_ma.alias("slow"))
+
+        def run_flag(flag: pl.Expr) -> pl.Expr:
+            def compare(batch: pl.Series) -> pl.Series:
+                return batch.struct.unnest().select(flag).to_series()
+
+            return averages.map_batches(compare, return_dtype=pl.Int64, is_elementwise=False)
+
+        def needs_correction(price_type: pl.DataType, volume_type: pl.DataType) -> bool:
+            return (
+                supported_dtype(price_type)
+                and supported_dtype(volume_type)
+                and (integral_dtype(price_type) or integral_dtype(volume_type))
+            )
+
+        select = volume_projection(
+            close_expr,
+            volume_expr,
+            needs_correction,
+            retain_historical_dtype=lambda _, amount_dtype: not supported_dtype(amount_dtype),
+            scalar_markers=True,
+        )
+        historical_fast = ma(mamode, historical_raw, fast, talib=talib)
+        historical_slow = ma(mamode, historical_raw, slow, talib=talib)
+        obv_expr = select(obv_expr, historical_raw)
+        obv_min = select(obv_min, historical_raw.rolling_min(window_size=min_lookback, min_samples=min_lookback))
+        obv_max = select(obv_max, historical_raw.rolling_max(window_size=max_lookback, min_samples=max_lookback))
+        obv_fast_ma = select(obv_fast_ma, historical_fast)
+        obv_slow_ma = select(obv_slow_ma, historical_slow)
+        obv_long = select(
+            run_flag(long_run("fast", "slow", length=run_length)),
+            long_run(historical_fast, historical_slow, length=run_length),
+        )
+        obv_short = select(
+            run_flag(short_run("fast", "slow", length=run_length)),
+            short_run(historical_fast, historical_slow, length=run_length),
+        )
 
     # Apply offset
     if offset != 0:

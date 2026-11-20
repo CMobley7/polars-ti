@@ -145,11 +145,24 @@ def _wide_average(values: Terms, length: int, mode: str, accelerated: bool) -> p
             markers = np.array([nan if value is None else 0.0 for value in values], dtype=np.float64)
             masked = np.isnan(c_kernel(markers, timeperiod=length)).tolist()
 
+    return integer_weighted_average(values, length, mode, unavailable, masked)
+
+
+def integer_weighted_average(
+    values: Terms,
+    length: int,
+    mode: str,
+    unavailable: float | None,
+    masked: list[bool] | None,
+    *,
+    triangle: tuple[int, int] | None = None,
+) -> pl.Series:
+    """Reduce already exact terms using the selected integer weight shape."""
     if mode == "wma":
         numerators = _weight_sums(values, length)
         denominator = length * (length + 1) // 2
     elif mode in ("trima", "swma"):
-        first, second = (length + 1) // 2, length // 2 + 1
+        first, second = triangle or ((length + 1) // 2, length // 2 + 1)
         # Keep the first box as a sum, so the triangle divides only once.
         numerators = _box_sums(_box_sums(values, first), second)
         denominator = first * second
