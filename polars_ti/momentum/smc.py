@@ -8,6 +8,17 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.ma import ma
+from polars_ti.utils._price import wide_price
+from polars_ti.utils._price_schema import price_field_projection
+from polars_ti.utils._threshold_ma import (
+    exact_threshold_mode,
+    price_limits,
+    price_threshold_average,
+    publish_price_threshold,
+    retained_average,
+    threshold_mode,
+)
+from polars_ti.utils._volume import integer_carrier, integral_dtype, output_dtype
 
 
 def smc(
@@ -19,7 +30,7 @@ def smc(
     close_length: int = 50,
     vol_length: int = 20,
     percent: int = 5,
-    vol_ratio: float = 1.5,
+    vol_ratio: float | pl.Expr = 1.5,
     asint: bool = True,
     mamode: str = "sma",
     talib: bool = True,
@@ -43,8 +54,9 @@ def smc(
         close_length (int): The moving average length for 'close'. Default: 50
         vol_length (int): The length for calculating volatility. Default: 20
         percent (int): Percent of wick that exceeds the body. Default: 5
-        vol_ratio (float): Volatility ratio to determine high volatility condition.
-            Default: 1.5
+        vol_ratio (float | pl.Expr): Volatility threshold multiplier. An
+            expression is evaluated in the caller's query using the published
+            moving average. Default: 1.5
         asint (bool): Keep results numerical instead of boolean. Default: True
         mamode (str): See pl_ma(). Default: 'sma'
         talib (bool): If TA Lib is installed and talib is True, uses TA Lib.
@@ -60,6 +72,9 @@ def smc(
             SMCtf - Top Imbalance Flag
             SMCti - Top Imbalance Value
             SMCtp - Top Imbalance Percent
+
+        Supported integer high and low inputs publish both imbalance values in
+        the smallest signed dtype that fits their declared difference range.
     """
     # Handle swapping if close_length < abr_length
     if close_length < abr_length:
@@ -79,62 +94,85 @@ def smc(
     body_low = pl.min_horizontal(open_col, close_col)
     body = body_high - body_low + eps
 
-    # ABR (Average Bar Range) - rolling max of high minus rolling min of low
-    abr = high_col.rolling_max(window_size=abr_length) - low_col.rolling_min(window_size=abr_length)
+    mode = threshold_mode(mamode)
 
-    # Imbalance calculations (FVG - Fair Value Gap)
-    # top_imbalance = low[i-2] - high[i] (bearish imbalance)
-    # btm_imbalance = low[i] - high[i-2] (bullish imbalance)
-    top_imbalance = low_col.shift(2) - high_col
-    btm_imbalance = low_col - high_col.shift(2)
+    def imbalance_limits(first: pl.DataType, second: pl.DataType) -> tuple[int, int]:
+        high_min, high_max = price_limits(first)
+        low_min, low_max = price_limits(second)
+        return low_min - high_max, low_max - high_min
 
-    # Imbalance percentages
-    top_imbalance_pct = 100.0 * top_imbalance / abr
-    btm_imbalance_pct = 100.0 * btm_imbalance / abr
+    def imbalance_type(first: pl.DataType, second: pl.DataType, _: pl.DataType) -> pl.DataType:
+        minimum, maximum = imbalance_limits(first, second)
+        return integer_carrier(minimum, maximum, pl.Null, signed=True)
 
-    # High-Low Delta for volatility calculation
+    def fields(
+        high_price: pl.Expr,
+        low_price: pl.Expr,
+        abr: pl.Expr,
+        high_volatility: pl.Expr,
+        carrier: pl.DataTypeExpr | None = None,
+    ) -> pl.Expr:
+        def imbalance(change: pl.Expr) -> tuple[pl.Expr, pl.Expr, pl.Expr]:
+            if carrier is None:
+                percent = 100.0 * change / abr
+                return (change > 0) & (percent > 1), change, percent
+            numerator = change * 100
+            percent = numerator / abr
+            # A published percentage can round to one on either side of the
+            # exact threshold. Keep the original IEEE test when ABR is zero.
+            exceeds = pl.when(abr > 0).then(numerator > abr).otherwise(percent > 1)
+            return (change > 0) & exceeds, change.cast(carrier), percent
+
+        bottom_flag, bottom, bottom_pct = imbalance(low_price - high_price.shift(2))
+        top_flag, top, top_pct = imbalance(low_price.shift(2) - high_price)
+        if asint:
+            high_volatility = high_volatility.cast(pl.Int64)
+            bottom_flag, top_flag = bottom_flag.cast(pl.Int64), top_flag.cast(pl.Int64)
+        terms = (high_volatility, bottom_flag, bottom, bottom_pct, top_flag, top, top_pct)
+        if offset != 0:
+            terms = tuple(term.shift(offset) for term in terms)
+        names = ("SMChv", "SMCbf", "SMCbi", "SMCbp", "SMCtf", "SMCti", "SMCtp")
+        return pl.struct(
+            term.forward_fill().backward_fill().alias(f"{name}{_props}")
+            for term, name in zip(terms, names, strict=True)
+        )
+
+    legacy_abr = high_col.rolling_max(window_size=abr_length) - low_col.rolling_min(window_size=abr_length)
     hld = high_col - low_col + eps
+    legacy = fields(high_col, low_col, legacy_abr, hld > (vol_ratio * ma(mode, hld, vol_length, talib=talib)))
+    high_wide, low_wide = wide_price(high_col), wide_price(low_col)
+    exact_abr = high_wide.rolling_max(window_size=abr_length) - low_wide.rolling_min(window_size=abr_length)
+    price_range = high_wide - low_wide
+    real_range = price_range.cast(pl.Float64) + eps
+    carrier = output_dtype(high_col, low_col, high_col, imbalance_type)
+    ordinary_period = int(vol_length) if mode == "ema" else vol_length
+    ordinary_avg = ma(mode, real_range, ordinary_period, talib=talib)
+    ordinary = fields(high_wide, low_wide, exact_abr, real_range > (vol_ratio * ordinary_avg), carrier)
 
-    # High volatility: HLD > vol_ratio * MA(HLD)
-    hld_ma = ma(name=mamode, source=hld, length=vol_length, talib=talib)
-    high_volatility = hld > (vol_ratio * hld_ma)
+    branches = {"legacy": legacy, "ordinary": ordinary}
+    if exact_threshold_mode(mode):
+        # The original binary64 operation changes only four integral ranges.
+        # Keep that effective epsilon in the retained state.
+        scale = 1 << 52
+        scaled_range = price_range * scale + price_range.is_between(-2, 1).cast(pl.Int128)
+        if isinstance(vol_ratio, pl.Expr):
+            # Factor expressions depend on the caller's columns and group context.
+            precise = price_threshold_average(scaled_range, mode, vol_length, talib, (), scale=scale)
+            high_volatility = real_range > (vol_ratio * precise.struct.field("mean"))
+        else:
+            scalar = vol_ratio
+            precise = price_threshold_average(scaled_range, mode, vol_length, talib, (scalar,), scale=scale)
 
-    # Imbalance flags
-    btm_imbalance_flag = (btm_imbalance > 0) & (btm_imbalance_pct > 1)
-    top_imbalance_flag = (top_imbalance > 0) & (top_imbalance_pct > 1)
+            def volatility_flag(value: pl.Expr, state: pl.Expr) -> pl.Expr:
+                return pl.coalesce(state.struct.field("sign_0") > 0, value > (scalar * state.struct.field("mean")))
 
-    # Convert to int if asint
-    if asint:
-        high_volatility = high_volatility.cast(pl.Int64)
-        btm_imbalance_flag = btm_imbalance_flag.cast(pl.Int64)
-        top_imbalance_flag = top_imbalance_flag.cast(pl.Int64)
+            high_volatility = publish_price_threshold(real_range, precise, volatility_flag)
+        branches["retained"] = fields(high_wide, low_wide, exact_abr, high_volatility, carrier)
 
-    # Apply offset
-    if offset != 0:
-        high_volatility = high_volatility.shift(offset)
-        btm_imbalance_flag = btm_imbalance_flag.shift(offset)
-        btm_imbalance = btm_imbalance.shift(offset)
-        btm_imbalance_pct = btm_imbalance_pct.shift(offset)
-        top_imbalance_flag = top_imbalance_flag.shift(offset)
-        top_imbalance = top_imbalance.shift(offset)
-        top_imbalance_pct = top_imbalance_pct.shift(offset)
+    def route(first: pl.DataType, second: pl.DataType) -> str:
+        if not (integral_dtype(first) and integral_dtype(second)):
+            return "legacy"
+        bound = max(map(abs, imbalance_limits(first, second))) + 1
+        return "retained" if retained_average(first, second, bound, mode, vol_length) else "ordinary"
 
-    # Apply ffill then bfill
-    high_volatility = high_volatility.forward_fill().backward_fill()
-    btm_imbalance_flag = btm_imbalance_flag.forward_fill().backward_fill()
-    btm_imbalance = btm_imbalance.forward_fill().backward_fill()
-    btm_imbalance_pct = btm_imbalance_pct.forward_fill().backward_fill()
-    top_imbalance_flag = top_imbalance_flag.forward_fill().backward_fill()
-    top_imbalance = top_imbalance.forward_fill().backward_fill()
-    top_imbalance_pct = top_imbalance_pct.forward_fill().backward_fill()
-
-    # Return as struct
-    return pl.struct(
-        high_volatility.alias(f"SMChv{_props}"),
-        btm_imbalance_flag.alias(f"SMCbf{_props}"),
-        btm_imbalance.alias(f"SMCbi{_props}"),
-        btm_imbalance_pct.alias(f"SMCbp{_props}"),
-        top_imbalance_flag.alias(f"SMCtf{_props}"),
-        top_imbalance.alias(f"SMCti{_props}"),
-        top_imbalance_pct.alias(f"SMCtp{_props}"),
-    ).alias(f"SMC{_props}")
+    return price_field_projection((high_col, low_col), lambda types: route(*types), **branches).alias(f"SMC{_props}")

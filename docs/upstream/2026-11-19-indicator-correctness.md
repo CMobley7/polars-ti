@@ -368,6 +368,61 @@ integer side, and both fields use Float64 on the promoted side. Native OBV
 and its extrema use Int128 on both Study frames. Actual C OBV and its
 extrema use Float64 on both.
 
+### Drawdown, SMC and THERMO
+
+DRAWDOWN subtracts the original closing price from its running peak in a
+wider signed type. The `DD` field now uses the unsigned partner of the
+closing price's integer width. Int8 closes `[127, -128, null, 126]` give
+`[0, 255, null, 1]`. The real percentage and logarithm retain a one-unit
+drawdown above `2**53`. Zero peaks and nonpositive logarithm inputs keep
+their previous IEEE outcomes.
+
+THERMO calculates each integer price's absolute move before comparing the
+high and low legs. Its raw field uses the unsigned partner of the wider of
+the two original integer types. Its MA keeps the selected backend's output
+type, and each flag keeps its Int64 or Boolean option. A missing high leg
+still leaves the raw value missing. A missing low leg can leave a usable
+high result.
+
+SMC publishes exact signed `SMCbi` and `SMCti` values in the smallest
+signed type that fits the declared high/low interval. An Int8 pair uses
+Int16, and a wide signed/unsigned pair can require Int128. Both percentages
+remain real. Imbalance flags compare the exact amount with the threshold,
+including cases where the percentage rounds to `1.0`. SMC keeps its
+established offset and fill order. Its high-volatility input keeps the
+binary64 epsilon increment that actually survives for each integer range.
+SMC evaluates expression-valued volatility multipliers in the caller's
+query, including column, aggregate, and literal expressions. These use the
+existing real comparison with the published moving average. Finite scalar
+multipliers on the retained path use their exact numeric ratio.
+
+On wide eligible inputs, SMA, MIDPOINT, WMA, SWMA and TRIMA use exact
+ready-window values for publication and comparisons. EMA retains a bounded
+state and checks the sign before grading a strict threshold. It reuses the
+certified sign across constant runs and can replay a finite prefix for a
+crafted near-tie. Native and C startup, gaps and availability still follow
+the selected average. DEMA, FWMA, HMA, LINREG, PWMA, RMA, SINWMA, SSF, T3,
+TEMA and VIDYA use corrected observations at their existing real boundary.
+Sub-ULP threshold distinctions on these eleven optional modes remain open.
+Each retained MA computes its state once per aligned input, then uses it
+for both the real publication and any strict flags. Polars declarations
+that remain unresolved until data collection use the historical expression.
+An extracted field with a resolved integer type is eligible even if a
+sibling field's declaration is unresolved.
+
+Across the locked and floor Polars installations and all six Study routes,
+the ten remaining DRAWDOWN, SMC and THERMO finite discrepancies are cleared.
+The two remaining finite fields are `TSV_18_10` (282 rows) and `TSVs_18_10`
+(273 rows). `TSVr_18_10` remains the only NaN-mask difference, with 273
+promoted-only NaNs at the same positions as the parent. True-null and
+signed-infinity masks agree. The nine dtype pairs include the four new
+published types `DD` and `thermo` as UInt8 and `SMCbi` and `SMCti` as Int16
+on the Int8 corpus. The other five dtype pairs, all 288 added columns and
+418 comparable fields remain as audited. This catalog result covers the
+tested integer corpus. Original Int128/UInt128 operands retain their
+existing behavior, and the verified mixed-Decimal range overflow discussed
+above is still open.
+
 ## Nullable observations
 
 TTM Trend returns an Int32 scalar. A complete current-inclusive high/low

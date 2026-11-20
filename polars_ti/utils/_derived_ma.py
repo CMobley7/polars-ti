@@ -3,7 +3,7 @@
 from math import nan
 from numbers import Integral
 from sys import maxsize
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -69,12 +69,20 @@ def _first_observed(values: Terms, start: int = 0) -> int:
     return next((row for row in range(start, len(values)) if values[row] is not None), len(values))
 
 
-def _integer_ema(values: Terms, length: int, accelerated: bool, unstable: int, first_price: bool) -> pl.Series:
-    outputs = [nan] * len(values)
+class _IntegerEMASeed(NamedTuple):
+    row: int
+    total: int
+    count: int
+    publish: int
+
+
+def _integer_ema_seed(
+    values: Terms, length: int, accelerated: bool, unstable: int, first_price: bool
+) -> _IntegerEMASeed | None:
     start = _first_observed(values)
     available = len(values) - start
     if not available or (accelerated and available < length + unstable):
-        return pl.Series(outputs, dtype=pl.Float64)
+        return None
 
     publish = start + length - 1 + unstable if accelerated else start
     if available >= length and not first_price:
@@ -84,16 +92,25 @@ def _integer_ema(values: Terms, length: int, accelerated: bool, unstable: int, f
             seed_total = sum(value for value in seed if value is not None)
             start += length - 1
         elif accelerated:
-            return pl.Series(outputs, dtype=pl.Float64)
+            return None
         else:
             start = _first_observed(values, start + length)
             if start == len(values):
-                return pl.Series(outputs, dtype=pl.Float64)
+                return None
             seed_count = 1
             seed_total = values[start] or 0
     else:
         seed_count = 1
         seed_total = values[start] or 0
+    return _IntegerEMASeed(start, seed_total, seed_count, publish)
+
+
+def _integer_ema(values: Terms, length: int, accelerated: bool, unstable: int, first_price: bool) -> pl.Series:
+    outputs = [nan] * len(values)
+    seed = _integer_ema_seed(values, length, accelerated, unstable, first_price)
+    if seed is None:
+        return pl.Series(outputs, dtype=pl.Float64)
+    start, seed_total, seed_count, publish = seed
 
     # The register, unlike its published value, retains the seed residual.
     state = _nearest_even(seed_total << _EMA_GRID_BITS, seed_count)
@@ -158,6 +175,17 @@ def integer_weighted_average(
     triangle: tuple[int, int] | None = None,
 ) -> pl.Series:
     """Reduce already exact terms using the selected integer weight shape."""
+    numerators, denominator = _integer_weighted_totals(values, length, mode, triangle)
+    result = [
+        unavailable if value is None or (masked is not None and masked[row]) else value / denominator
+        for row, value in enumerate(numerators)
+    ]
+    return pl.Series(result, dtype=pl.Float64)
+
+
+def _integer_weighted_totals(
+    values: Terms, length: int, mode: str, triangle: tuple[int, int] | None = None
+) -> tuple[Terms, int]:
     if mode == "wma":
         numerators = _weight_sums(values, length)
         denominator = length * (length + 1) // 2
@@ -169,11 +197,7 @@ def integer_weighted_average(
     else:
         numerators = _box_sums(values, length)
         denominator = length
-    result = [
-        unavailable if value is None or (masked is not None and masked[row]) else value / denominator
-        for row, value in enumerate(numerators)
-    ]
-    return pl.Series(result, dtype=pl.Float64)
+    return numerators, denominator
 
 
 def derived_moving_average(

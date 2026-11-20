@@ -5,8 +5,26 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.ma import ma
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import integral_prices, wide_price
+from polars_ti.utils._price_schema import price_field_projection
+from polars_ti.utils._threshold_ma import (
+    exact_threshold_mode,
+    price_limits,
+    price_threshold_average,
+    publish_price_threshold,
+    retained_average,
+    threshold_mode,
+)
 from polars_ti.utils._validate import v_expr
+from polars_ti.utils._volume import integer_carrier, integral_dtype, output_dtype
+
+
+def _magnitude_bound(high: pl.DataType, low: pl.DataType) -> int:
+    high_min, high_max = price_limits(high)
+    low_min, low_max = price_limits(low)
+    return max(high_max - high_min, low_max - low_min)
 
 
 def thermo(
@@ -38,13 +56,15 @@ def thermo(
         mamode: MA type. Default: 'ema'
         asint: Return signals as int. Default: True
         drift: The diff period. Default: 1
+        talib: Use TA-Lib where the selected MA supports it. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
-        pl.Expr: Struct with thermo, thermo_ma, thermo_long, thermo_short columns
+        pl.Expr: Struct with thermo, thermo_ma, thermo_long, thermo_short columns.
+            Supported integer highs and lows publish thermo in the unsigned
+            partner of the wider source. The flags retain their selected
+            Int64 or Boolean type.
     """
-    from polars_ti.ma import ma
-
     high_expr = v_expr(high)
     low_expr = v_expr(low)
 
@@ -52,47 +72,69 @@ def thermo(
         return None
 
     length = v_pos_int(length, "length")
+    mode = threshold_mode(mamode)
 
-    # Calculate thermoL and thermoH
-    thermo_l = (low_expr.shift(drift) - low_expr).abs()
-    thermo_h = (high_expr - high_expr.shift(drift)).abs()
+    def choose_magnitude(high_change: pl.Expr, low_change: pl.Expr) -> pl.Expr:
+        return pl.when(high_change < low_change).then(low_change).otherwise(high_change)
 
-    # thermo = max(thermoL, thermoH) - using when/then/otherwise
-    thermo = pl.when(thermo_h < thermo_l).then(thermo_l).otherwise(thermo_h)
+    def fields(raw: pl.Expr, average: pl.Expr, precise: pl.Expr | None = None) -> pl.Expr:
+        long_threshold, short_threshold = average * pl.lit(long), average * pl.lit(short)
+        # Polars orders NaN above finite values. It is an unavailable threshold.
+        compare = raw if precise is None else raw.cast(pl.Float64)
+        long_flag = (compare < long_threshold) & long_threshold.is_not_nan() & long_threshold.is_not_null()
+        short_flag = (compare > short_threshold) & short_threshold.is_not_nan() & short_threshold.is_not_null()
+        if precise is not None:
+            long_flag = pl.coalesce(precise.struct.field("sign_0") < 0, long_flag)
+            short_flag = pl.coalesce(precise.struct.field("sign_1") > 0, short_flag)
+        if asint:
+            long_flag, short_flag = long_flag.cast(pl.Int64), short_flag.cast(pl.Int64)
+        terms = (raw, average, long_flag, short_flag)
+        if offset != 0:
+            terms = tuple(term.shift(offset) for term in terms)
+        names = ("thermo", "thermo_ma", "thermo_long", "thermo_short")
+        return pl.struct(term.alias(name) for term, name in zip(terms, names, strict=True))
 
-    # MA of thermo. OLD thermo never propagated talib to its MA, so honour talib
-    # (default True) to match the OLD golden's TA-Lib MA in talib mode.
-    thermo_ma = ma(name=mamode, source=thermo, length=length, talib=talib)
+    high_change = (high_expr - high_expr.shift(drift)).abs()
+    low_change = (low_expr.shift(drift) - low_expr).abs()
+    old_raw = choose_magnitude(high_change, low_change)
+    legacy = fields(old_raw, ma(mode, old_raw, length, talib=talib))
 
-    # Long/Short signals. Guard NaN comparisons (thermo < NaN is True in Polars,
-    # since NaN sorts highest) so warmup yields 0 like pandas, not a spurious 1.
-    thermo_long_thr = thermo_ma * pl.lit(long)
-    thermo_short_thr = thermo_ma * pl.lit(short)
-    thermo_long_cond = (thermo < thermo_long_thr) & thermo_long_thr.is_not_nan() & thermo_long_thr.is_not_null()
-    thermo_short_cond = (thermo > thermo_short_thr) & thermo_short_thr.is_not_nan() & thermo_short_thr.is_not_null()
+    def raw_dtype(first: pl.DataType, second: pl.DataType, legacy: pl.DataType) -> pl.DataType:
+        if integral_dtype(first) and integral_dtype(second):
+            return integer_carrier(0, _magnitude_bound(first, second), pl.Null)
+        return legacy
 
-    # Cast to int if requested
-    if asint:
-        thermo_long_val = thermo_long_cond.cast(pl.Int64)
-        thermo_short_val = thermo_short_cond.cast(pl.Int64)
-    else:
-        thermo_long_val = thermo_long_cond
-        thermo_short_val = thermo_short_cond
+    carrier = output_dtype(high_expr, low_expr, old_raw, raw_dtype)
+    high_wide, low_wide = wide_price(high_expr), wide_price(low_expr)
+    high_exact = (high_wide - high_wide.shift(drift)).abs().cast(carrier, strict=False)
+    low_exact = (low_wide.shift(drift) - low_wide).abs().cast(carrier, strict=False)
+    high_move = pl.when(integral_prices(high_expr)).then(high_exact).otherwise(high_change.cast(carrier, strict=False))
+    low_move = pl.when(integral_prices(low_expr)).then(low_exact).otherwise(low_change.cast(carrier, strict=False))
+    raw = choose_magnitude(high_move, low_move)
+    ordinary = fields(raw, ma(mode, raw, length, talib=talib))
 
-    # Apply offset
-    if offset != 0:
-        thermo = thermo.shift(offset)
-        thermo_ma = thermo_ma.shift(offset)
-        thermo_long_val = thermo_long_val.shift(offset)
-        thermo_short_val = thermo_short_val.shift(offset)
+    def route(first: pl.DataType, second: pl.DataType) -> str:
+        integers = integral_dtype(first) and integral_dtype(second)
+        if integers and retained_average(first, second, _magnitude_bound(first, second), mode, length):
+            return "retained"
+        real_pair = (
+            first in (pl.Float32, pl.Float64)
+            and integral_dtype(second)
+            or second
+            in (
+                pl.Float32,
+                pl.Float64,
+            )
+            and integral_dtype(first)
+        )
+        return "ordinary" if integers or real_pair else "legacy"
 
-    _props = f"_{length}_{int(long)}_{short}"
-
-    return pl.struct(
-        [
-            thermo.alias("thermo"),
-            thermo_ma.alias("thermo_ma"),
-            thermo_long_val.alias("thermo_long"),
-            thermo_short_val.alias("thermo_short"),
-        ]
-    ).alias(f"THERMO{_props}")
+    branches = {"legacy": legacy, "ordinary": ordinary}
+    if exact_threshold_mode(mode):
+        precise = price_threshold_average(raw, mode, length, talib, (long, short))
+        branches["retained"] = publish_price_threshold(
+            raw, precise, lambda value, state: fields(value, state.struct.field("mean"), state)
+        )
+    return price_field_projection((high_expr, low_expr), lambda types: route(*types), **branches).alias(
+        f"THERMO_{length}_{int(long)}_{short}"
+    )
