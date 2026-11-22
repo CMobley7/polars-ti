@@ -6,6 +6,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -41,7 +42,6 @@ def natr(
     Returns:
         pl.Expr: NATR expression
     """
-    import numpy as np
 
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
@@ -65,9 +65,9 @@ def natr(
             d = s.struct.unnest()
             return pl.Series(
                 _NATR(
-                    d["_h"].to_numpy().astype(np.float64),
-                    d["_l"].to_numpy().astype(np.float64),
-                    d["_c"].to_numpy().astype(np.float64),
+                    legacy_float_array(d["_h"]),
+                    legacy_float_array(d["_l"]),
+                    legacy_float_array(d["_c"]),
                     timeperiod=length,
                 )
             )

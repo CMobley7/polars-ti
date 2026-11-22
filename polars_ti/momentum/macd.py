@@ -6,6 +6,7 @@ import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -83,7 +84,7 @@ def macd(
     hist_name = f"MACD{_as}h{_props}"
 
     def compute_macd(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
 
         if _use_talib:
             from talib import MACD as TALIB_MACD

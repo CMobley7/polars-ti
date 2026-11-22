@@ -2,10 +2,10 @@
 # =============================================================================
 # Polars ADXR (Average Directional Movement Index Rating) Implementation
 # =============================================================================
-import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -67,9 +67,9 @@ def adxr(
 
         def compute_adxr(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            h = df["_h"].to_numpy().astype(np.float64)
-            l_ = df["_l"].to_numpy().astype(np.float64)
-            c = df["_c"].to_numpy().astype(np.float64)
+            h = legacy_float_array(df["_h"])
+            l_ = legacy_float_array(df["_l"])
+            c = legacy_float_array(df["_c"])
             from talib import ADXR as TALIB_ADXR
 
             _adxr = TALIB_ADXR(h, l_, c, timeperiod=_length)

@@ -3,9 +3,9 @@
 # Polars ROCR (Rate of Change Ratio) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -45,7 +45,7 @@ def rocr(
         def compute_rocr(s: pl.Series) -> pl.Series:
             from talib import ROCR as TALIB_ROCR
 
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             return pl.Series(TALIB_ROCR(arr, timeperiod=_length))
 
         rocr_expr = close_expr.map_batches(compute_rocr, return_dtype=pl.Float64)

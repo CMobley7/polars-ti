@@ -2,13 +2,14 @@
 # =============================================================================
 # Polars DM (Directional Movement) Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr, v_pos_int
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._validate import v_expr, v_pos_int
 
 
 @njit(cache=True)
@@ -103,8 +104,8 @@ def dm(
 
         def compute_dmp(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            high_arr = df["high"].to_numpy().astype(np.float64)
-            low_arr = df["low"].to_numpy().astype(np.float64)
+            high_arr = legacy_float_array(df["high"])
+            low_arr = legacy_float_array(df["low"])
             from talib import PLUS_DM
 
             result = PLUS_DM(high_arr, low_arr, timeperiod=_length)
@@ -112,8 +113,8 @@ def dm(
 
         def compute_dmn(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            high_arr = df["high"].to_numpy().astype(np.float64)
-            low_arr = df["low"].to_numpy().astype(np.float64)
+            high_arr = legacy_float_array(df["high"])
+            low_arr = legacy_float_array(df["low"])
             from talib import MINUS_DM
 
             result = MINUS_DM(high_arr, low_arr, timeperiod=_length)
@@ -131,8 +132,8 @@ def dm(
 
         def compute_dm_native(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            high_arr = df["high"].to_numpy().astype(np.float64)
-            low_arr = df["low"].to_numpy().astype(np.float64)
+            high_arr = legacy_float_array(df["high"])
+            low_arr = legacy_float_array(df["low"])
             dmp_arr, dmn_arr = run_after_prefix(
                 (high_arr, low_arr), lambda arrays: _nb_dm(*arrays, _length, _drift), outputs=2
             )

@@ -8,6 +8,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -93,7 +94,7 @@ def ebsw(
     _offset = offset
 
     def compute_ebsw(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         out = run_after_prefix((arr,), lambda arrays: (_nb_ebsw(arrays[0], _length, _bars, _initial),))[0]
         if _offset != 0:
             out = np.roll(out, _offset)

@@ -250,10 +250,11 @@ def test_wide_c_period_errors_precede_input_availability(kind: str, length: int,
 @pytest.mark.parametrize("dtype", [pl.Int128, pl.UInt128])
 def test_excluded_integer_prices_keep_existing_c_conversion_error(kind: str, dtype: pl.DataType) -> None:
     frame = _frame([3, 5, 9], dtype)
-    with pytest.raises(pl.exceptions.PanicException, match="not implemented for dtype"):
+    with pytest.raises((pl.exceptions.PanicException, pl.exceptions.InvalidOperationError)) as direct:
         frame["close"].to_numpy()
-    with pytest.raises(pl.exceptions.PanicException, match="not implemented for dtype"):
+    with pytest.raises(type(direct.value)) as accelerated:
         frame.select(_expression(kind, 2, True))
+    assert str(accelerated.value).splitlines()[0] == str(direct.value).splitlines()[0]
 
 
 @pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
@@ -562,3 +563,12 @@ def test_crsi_resolves_the_signed_integer_audit_residual() -> None:
     expected = float((Fraction(800, 2051) + 32) / 3)
     assert actual[4] == pytest.approx(expected, rel=3e-15)
     assert promoted[4] == pytest.approx(expected, rel=3e-15)
+
+
+def test_native_roc_negative_integral_scalar_on_uint128() -> None:
+    frame = _frame([1, 2, 3, 4], pl.UInt128)
+    query = frame.lazy().select(ti.roc("close", 1, scalar=-1, talib=False))
+    assert query.collect_schema() == {"ROC_1": pl.Float64}
+    expected = [None, -1.0, -0.5, -1.0 / 3.0]
+    for engine in ("in-memory", "auto", "streaming"):
+        _assert_returns(query.collect(engine=engine)["ROC_1"], expected, dtype=pl.Float64, rtol=0)

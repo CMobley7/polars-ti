@@ -1,15 +1,21 @@
 """Independent arithmetic and backend contracts for widened price expressions."""
 
 import math
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from decimal import Decimal
 from fractions import Fraction
+from struct import pack
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 import polars_ti as ti
 from polars_ti.maps import Imports
+from polars_ti.utils._polars import POLARS_21
 
 PRICE_TYPES = (
     (pl.Int8, -(2**7), 2**7 - 1),
@@ -579,6 +585,16 @@ def _left_associated_average(columns: list[pl.Expr], weights: tuple[int, ...], d
     return (total / pl.lit(divisor)).alias("average")
 
 
+def _assert_same_average(actual: pl.DataFrame, expected: pl.DataFrame) -> None:
+    assert_frame_equal(actual, expected, check_exact=True)
+    assert actual.to_series().is_null().equals(expected.to_series().is_null())
+    if actual.dtypes[0].is_float():
+        binary_format = ">f" if actual.dtypes[0] == pl.Float32 else ">d"
+        assert [pack(binary_format, value) for value in actual.to_series().drop_nulls()] == [
+            pack(binary_format, value) for value in expected.to_series().drop_nulls()
+        ]
+
+
 @pytest.mark.parametrize(
     "formula,position",
     [
@@ -614,14 +630,55 @@ def test_r3_mixed_formulas_widen_independent_nodes(
         for index, price in enumerate(raw_prices)
     ]
     historical = frame.lazy().select(_left_associated_average(raw_prices, weights, divisor))
-    reference = frame.lazy().select(_left_associated_average(operand_prices, weights, divisor))
+    reference_expr = _left_associated_average(operand_prices, weights, divisor)
+    reference = frame.lazy().select(reference_expr)
     indicator_expr = indicator(*names, talib=False).alias("average")
     query = frame.lazy().select(indicator_expr)
     assert query.collect_schema() == historical.collect_schema() == reference.collect_schema()
+    if indicator is ti.hlc3:
+        _assert_same_average(frame.select(indicator_expr), frame.select(reference_expr))
+        for engine in ("in-memory", "auto", "streaming"):
+            _assert_same_average(query.collect(engine=engine), reference.collect(engine=engine))
+        return
     expected = reference.collect()
     assert query.collect().schema == historical.collect().schema == expected.schema
     for result in (query.collect(), frame.select(indicator_expr)):
         assert result.equals(expected)
+
+
+def _check_hlc3_partition_boundary() -> None:
+    assert pl.thread_pool_size() == 4
+    narrow = pl.Series([127, -128, 100, 12, None], dtype=pl.Int8)
+    columns = [pl.col(name) for name in ("high", "low", "close")]
+    reference = _left_associated_average(columns, (1, 1, 1), 3.0)
+    indicator = ti.hlc3("high", "low", "close", talib=False).alias("average")
+    for dtype, memory_rounding, streaming_rounding in (
+        (pl.Float32, 85.66667175292969, 85.66666412353516),
+        (pl.Int128, 85.66666666666666, 85.66666666666667),
+    ):
+        high = pl.Series([3, 0, 17, None, 2], dtype=dtype)
+        fixture = pl.DataFrame({"high": high, "low": narrow, "close": narrow})
+        for height in (4, 5):
+            frame = fixture.head(height)
+            actual, expected = (frame.lazy().select(expr) for expr in (indicator, reference))
+            assert actual.collect_schema() == expected.collect_schema()
+            eager = frame.select(indicator)
+            _assert_same_average(eager, frame.select(reference))
+            assert eager.item(0, 0) == memory_rounding
+            for engine in ("in-memory", "auto", "streaming"):
+                outcome = actual.collect(engine=engine)
+                _assert_same_average(outcome, expected.collect(engine=engine))
+                streaming = engine == "streaming" or (engine == "auto" and POLARS_21)
+                assert outcome.item(0, 0) == (streaming_rounding if height == 4 and streaming else memory_rounding)
+
+
+def test_hlc3_rounding_at_streaming_partition_boundary() -> None:
+    program = 'import runpy, sys; runpy.run_path(sys.argv[1])["_check_hlc3_partition_boundary"]()'
+    subprocess.run(
+        [sys.executable, "-c", program, __file__],
+        env={**os.environ, "POLARS_MAX_THREADS": "4"},
+        check=True,
+    )
 
 
 @pytest.mark.parametrize("dtype", [pl.Int128, pl.UInt128, pl.Decimal(20, 2)])

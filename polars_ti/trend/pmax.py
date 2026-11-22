@@ -7,6 +7,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -93,7 +94,7 @@ def pmax(
 
     def _compute(s: pl.Series) -> pl.Series:
         data = s.struct.unnest()
-        c = data["_c"].to_numpy().astype(np.float64)
+        c = legacy_float_array(data["_c"])
         ub = data["_ub"].to_numpy().astype(np.float64)
         lb = data["_lb"].to_numpy().astype(np.float64)
 

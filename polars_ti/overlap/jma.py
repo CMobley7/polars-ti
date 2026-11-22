@@ -2,12 +2,13 @@
 # =============================================================================
 # Polars JMA Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -123,7 +124,7 @@ def jma(
     close_expr = v_expr(close)
 
     def compute_jma(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = run_after_prefix((arr,), lambda arrays: (nb_jma(arrays[0], length, phase),))[0]
         if offset != 0:
             result = np.roll(result, offset)

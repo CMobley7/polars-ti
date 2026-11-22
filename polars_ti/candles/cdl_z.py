@@ -7,6 +7,7 @@ import polars as pl
 from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -43,7 +44,7 @@ def zscore(col: IntoExpr, length: int = 30, ddof: int = 1, full: bool = False) -
         if ddof < 0:
             raise ValueError("ddof must be nonnegative")
         return expr.map_batches(
-            lambda series: pl.Series(_expanding_zscore(series.to_numpy().astype(np.float64), ddof)),
+            lambda series: pl.Series(_expanding_zscore(legacy_float_array(series), ddof)),
             return_dtype=pl.Float64,
         )
     else:

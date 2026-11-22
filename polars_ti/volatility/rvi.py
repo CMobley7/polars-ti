@@ -6,6 +6,7 @@ import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_standard_deviation
 from polars_ti.utils._validate import v_expr
 
@@ -176,9 +177,9 @@ def rvi(
 
         def compute_refined(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            c_arr = df["close"].to_numpy().astype(np.float64)
-            h_arr = df["high"].to_numpy().astype(np.float64)
-            l_arr = df["low"].to_numpy().astype(np.float64)
+            c_arr = legacy_float_array(df["close"])
+            h_arr = legacy_float_array(df["high"])
+            l_arr = legacy_float_array(df["low"])
 
             high_rvi = _pl_rvi_single(h_arr, _length, _scalar, _mamode, _drift, _talib)
             low_rvi = _pl_rvi_single(l_arr, _length, _scalar, _mamode, _drift, _talib)
@@ -197,7 +198,7 @@ def rvi(
     else:
 
         def compute_simple(s: pl.Series) -> pl.Series:
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             return pl.Series(_pl_rvi_single(arr, _length, _scalar, _mamode, _drift, _talib))
 
         result = close_expr.map_batches(compute_simple, return_dtype=pl.Float64)

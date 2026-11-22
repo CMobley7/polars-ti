@@ -5,6 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -50,7 +51,7 @@ def apo(
         def compute_apo(s: pl.Series) -> pl.Series:
             from talib import APO as TALIB_APO
 
-            arr = s.to_numpy().astype("float64")
+            arr = legacy_float_array(s)
             result = TALIB_APO(arr, _fast, _slow, ma_type)
             return pl.Series(f"APO_{_fast}_{_slow}", result)
 

@@ -3,6 +3,7 @@ from numba import njit
 # -*- coding: utf-8 -*-
 
 from polars_ti.utils._rolling import rolling_extreme, rolling_linear, scaled_window_linear
+from polars_ti.utils._price import legacy_float_array
 
 
 @njit(cache=True)
@@ -80,7 +81,7 @@ def wma(
     _asc = asc
 
     def compute_wma(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
 
         if _use_talib:
             from talib import WMA as TALIB_WMA

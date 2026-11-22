@@ -7,10 +7,11 @@ import polars as pl
 from numba import jit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.ma import ma
 from polars_ti.maps import Imports
 from polars_ti.momentum.rsi import _native_rsi, rsi
-from polars_ti.ma import ma
 from polars_ti.utils._integer_momentum import integral_source
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_talib
 
 
@@ -143,7 +144,7 @@ def qqe(
     def compute_qqe(s: pl.Series) -> pl.DataFrame:
         """Compute QQE using pure Polars/Numba — no pandas dependency."""
         integral = integral_source(s)
-        prices = s if integral else pl.Series(s.to_numpy().astype(np.float64))
+        prices = s if integral else pl.Series(legacy_float_array(s))
         tmp = prices.alias("_close").to_frame()
 
         # Keep QQE's historical NaN ingress in the native RSI gain lane.

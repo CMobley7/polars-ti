@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.momentum.rsi import _c_rsi_prices
 from polars_ti.utils._integer_momentum import integral_source
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -304,7 +305,7 @@ def stochrsi(
                 rsi = _integer_stoch_rsi(s.to_list(), int(_rsi_length))
                 stochrsi_raw = _stochrsi_raw_from_rsi(rsi, _length, _rsi_length)
             else:
-                arr = s.to_numpy().astype(np.float64)
+                arr = legacy_float_array(s)
                 stochrsi_raw = _stochrsi_raw_core(arr, _length, _rsi_length)
             stochrsi_k, stochrsi_d = _stochrsi_smooth(stochrsi_raw, _k, _d, _mamode, _use_talib)
 

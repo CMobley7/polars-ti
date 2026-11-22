@@ -27,6 +27,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -71,10 +72,10 @@ def ha(
 
     def compute_ha(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        np_open = df["_open"].to_numpy().astype(np.float64)
-        np_high = df["_high"].to_numpy().astype(np.float64)
-        np_low = df["_low"].to_numpy().astype(np.float64)
-        np_close = df["_close"].to_numpy().astype(np.float64)
+        np_open = legacy_float_array(df["_open"])
+        np_high = legacy_float_array(df["_high"])
+        np_low = legacy_float_array(df["_low"])
+        np_close = legacy_float_array(df["_close"])
 
         ha_open, ha_high, ha_low, ha_close = run_after_prefix(
             (np_open, np_high, np_low, np_close), lambda arrays: np_ha(*arrays), outputs=4

@@ -8,6 +8,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._order_stats import variable_mean
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -78,8 +79,8 @@ def mavp(
 
     def compute_mavp(s: pl.Series) -> pl.Series:
         df = s.struct.unnest()
-        c = df["_c"].to_numpy().astype(np.float64)
-        p = df["_p"].to_numpy().astype(np.float64)
+        c = legacy_float_array(df["_c"])
+        p = legacy_float_array(df["_p"])
         if _use_talib:
             from talib import MAVP as TALIB_MAVP
 

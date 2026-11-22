@@ -2,11 +2,10 @@
 # =============================================================================
 # Polars ROCP (Rate of Change Percentage) Implementation
 # =============================================================================
-import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._price import c_wide_return, integral_prices, needs_wide_prices, wide_price
+from polars_ti.utils._price import c_wide_return, integral_prices, legacy_float_array, needs_wide_prices, wide_price
 from polars_ti.utils._validate import v_expr
 
 
@@ -49,7 +48,7 @@ def rocp(
 
             if needs_wide_prices(s):
                 return pl.Series(c_wide_return(s, _length, TALIB_ROCP))
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             return pl.Series(TALIB_ROCP(arr, timeperiod=_length))
 
         rocp_expr = close_expr.map_batches(compute_rocp, return_dtype=pl.Float64, is_elementwise=False)

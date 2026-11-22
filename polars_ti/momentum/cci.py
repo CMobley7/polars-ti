@@ -3,9 +3,9 @@
 # Polars CCI (Commodity Channel Index) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -55,9 +55,9 @@ def cci(
             from talib import CCI as TALIB_CCI
 
             df = struct.struct.unnest()
-            h = df["_high"].to_numpy().astype(np.float64)
-            l = df["_low"].to_numpy().astype(np.float64)
-            cl = df["_close"].to_numpy().astype(np.float64)
+            h = legacy_float_array(df["_high"])
+            l = legacy_float_array(df["_low"])
+            cl = legacy_float_array(df["_close"])
             result = TALIB_CCI(h, l, cl, timeperiod=_length)
             # TA-Lib CCI is fixed at Lambert's constant c=0.015; honor a non-default
             # c with a linear rescale (CCI = (TP - SMA) / (c * MAD), so scaling the

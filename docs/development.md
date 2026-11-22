@@ -36,8 +36,8 @@ main. Development must pass before merging into main.
 
 `UV_PYTHON` overrides the developer default in `.python-version`. The native jobs
 install locked test dependencies with TA-Lib excluded, then assert it is absent.
-The floor jobs replace locked Polars with exactly 1.41.1. Tests use
-`uv run --no-sync` so uv does not silently restore the locked version or TA-Lib.
+The floor jobs replace locked Polars with exactly 1.41.1. Package metadata
+excludes Polars 2.0.0. Tests use `uv run --no-sync` so uv does not silently restore the locked version or TA-Lib.
 Each job verifies its actual Python, Polars and TA-Lib selection before testing.
 
 To test the compatibility floor locally in a separate environment:

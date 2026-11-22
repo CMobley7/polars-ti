@@ -239,17 +239,21 @@ def test_accelerated_excluded_operands_retain_conversion_and_validation_preceden
     high = 2**62 + 5
     frame = _prices([high] * 3, [0] * 3, [high - 1] * 3, (pl.Int64, dtype, pl.Int64))
     incomplete = _prices([high] * 3, [0, 0, None], [high - 1] * 3, (pl.Int64, dtype, pl.Int64))
+    with pytest.raises((pl.exceptions.PanicException, pl.exceptions.InvalidOperationError)) as conversion:
+        frame["low"].to_numpy()
     for expression in (ti.willr(*_NAMES, 1), ti.uo(*_NAMES, 0, 1, 2)):
-        with pytest.raises(pl.exceptions.PanicException, match="not implemented for dtype"):
+        with pytest.raises(type(conversion.value)) as accelerated:
             frame.select(expression)
+        assert str(accelerated.value).splitlines()[0] == str(conversion.value).splitlines()[0]
         with pytest.raises(Exception, match="TA_BAD_PARAM"):
             incomplete.select(expression)
 
-    arrays = tuple(incomplete[name].to_numpy().astype(np.float64) for name in _NAMES)
+    arrays = tuple(incomplete[name].cast(pl.Float64).to_numpy() for name in _NAMES)
     duration = np.timedelta64(-(2**31), "us")
     expression = ti.willr(*_NAMES, duration, talib=True)
-    with pytest.raises(pl.exceptions.PanicException, match="not implemented for dtype"):
+    with pytest.raises(type(conversion.value)) as accelerated:
         frame.select(expression)
+    assert str(accelerated.value).splitlines()[0] == str(conversion.value).splitlines()[0]
     with pytest.raises(TypeError) as direct:
         talib.WILLR(*arrays, duration)
     with pytest.raises(TypeError) as actual:
@@ -825,3 +829,16 @@ def test_native_oscillators_keep_typed_empty_and_short_output(size: int) -> None
     frame = _prices([6] * size, [2] * size, [3] * size, (pl.Int64,) * 3)
     _values(_check(frame, ti.willr(*_NAMES, 3, talib=False, offset=1), "WILLR_3"), [None] * size)
     _values(_check(frame, ti.uo(*_NAMES, 2, 3, 4, talib=False, offset=-1), "UO_2_3_4"), [None] * size)
+
+
+def test_native_ultimate_keeps_null_schema_and_invalid_input_error() -> None:
+    frame = pl.DataFrame({column: [None] * 3 for column in _NAMES}).lazy()
+    direct = frame.select(ti.uo(*_NAMES, 1, 1, 1, talib=False))
+    assert direct.collect_schema() == {"UO_1_1_1": pl.Float64}
+    with pytest.raises(pl.exceptions.InvalidOperationError):
+        direct.collect(engine="in-memory")
+
+    computed = tuple(pl.col(column) / 2.0 for column in _NAMES)
+    query = frame.select(ti.uo(*computed, 1, 1, 1, talib=False))
+    assert query.collect_schema() == {"UO_1_1_1": pl.Float64}
+    _values(query.collect(engine="in-memory")["UO_1_1_1"], [None] * 3)

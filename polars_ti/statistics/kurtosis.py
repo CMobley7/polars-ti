@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import needs_scaling, rolling_extreme, rolling_moments, scaled_window_moments
 from polars_ti.utils._validate import v_expr
 
@@ -57,7 +58,7 @@ def kurtosis(
 
     def compute_kurtosis(s: pl.Series) -> pl.Series:
         """Compute kurtosis using Numba kernel."""
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = nb_kurtosis(arr, _length)
         return pl.Series(result)
 

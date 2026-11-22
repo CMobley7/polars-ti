@@ -12,7 +12,15 @@ import polars.selectors as cs
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._movement import movement_integer, movement_result
-from polars_ti.utils._price import as_c_prices, c_first_row, declared_decimal_prices, integral_prices, wide_price_route
+from polars_ti.utils._polars import POLARS_2
+from polars_ti.utils._price import (
+    as_c_prices,
+    c_first_row,
+    declared_decimal_prices,
+    integral_prices,
+    legacy_float_array,
+    wide_price_route,
+)
 from polars_ti.utils._validate import v_expr
 
 _OHLC_COLUMNS = ("high", "low", "close")
@@ -153,7 +161,17 @@ def _weighted_uo(ratios: Iterable[pl.Expr], weights: Weights) -> pl.Expr:
     fast_weight, medium_weight, slow_weight = weights
     fast, medium, slow = ratios
     weighted = (fast_weight * fast) + (medium_weight * medium) + (slow_weight * slow)
-    return 100 * weighted / (fast_weight + medium_weight + slow_weight)
+    total_weight = fast_weight + medium_weight + slow_weight
+    if not POLARS_2:
+        return 100 * weighted / total_weight
+
+    def normalize(values: pl.Series) -> pl.Series:
+        # Dividing a one-row streaming partition uses a different floating
+        # kernel from the eager vector. Normalize each complete projection.
+        return values / total_weight
+
+    scaled = 100 * weighted
+    return scaled.map_batches(normalize, return_dtype=pl.dtype_of(scaled / total_weight))
 
 
 def _c_less(left: OscillatorTerm, right: OscillatorTerm) -> bool:
@@ -204,7 +222,7 @@ def _c_uo(frame: pl.DataFrame, requested: Periods) -> pl.Series:
 
     high, low, close = (frame[name] for name in _OHLC_COLUMNS)
     if frame.is_empty() or not frame["exact"][0]:
-        return pl.Series(ULTOSC(*(price.to_numpy().astype(np.float64) for price in (high, low, close)), *requested))
+        return pl.Series(ULTOSC(*(legacy_float_array(price) for price in (high, low, close)), *requested))
 
     source = as_c_prices(frame, _OHLC_COLUMNS, legacy_excluded_conversion=True)
     periods = _c_periods(requested)

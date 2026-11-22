@@ -2,17 +2,31 @@
 # =============================================================================
 # Polars ROC (Rate of Change) Implementation
 # =============================================================================
-import numpy as np
+from numbers import Integral
+
 import polars as pl
 import polars.selectors as cs
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._price import c_wide_return, integral_prices, needs_wide_prices, wide_price
+from polars_ti.utils._polars import POLARS_2
+from polars_ti.utils._price import c_wide_return, integral_prices, legacy_float_array, needs_wide_prices, wide_price
+from polars_ti.utils._price_schema import price_field_projection
 from polars_ti.utils._validate import v_expr
 
 
 def _native_roc(close: pl.Expr, lagged: pl.Expr, scalar: float) -> pl.Expr:
-    product = scalar * (close - lagged)
+    delta = close - lagged
+    product = scalar * delta
+    if POLARS_2 and isinstance(scalar, Integral):
+        # Nonrepresentable Decimal factors historically became null before
+        # multiplication. Other operands must keep Polars' signed-literal rules.
+        decimal_product = pl.lit(scalar).cast(pl.dtype_of(product), strict=False) * delta
+        product = price_field_projection(
+            (delta,),
+            lambda types: "decimal" if types[0].is_decimal() else "ordinary",
+            decimal=decimal_product,
+            ordinary=product,
+        )
     legacy = product / lagged
     difference = (wide_price(close) - wide_price(lagged)).cast(pl.Float64)
     denominator = lagged.cast(pl.Float64)
@@ -73,7 +87,7 @@ def roc(
             if needs_wide_prices(s):
                 result = c_wide_return(s, _length, TALIB_ROC, percentage=True)
             else:
-                arr = s.to_numpy().astype(np.float64)
+                arr = legacy_float_array(s)
                 result = TALIB_ROC(arr, timeperiod=_length)
             # TA-Lib ROC hardcodes scalar=100; rescale so user ``scalar`` is
             # honoured. At scalar=100 this is an exact *1.0 no-op.

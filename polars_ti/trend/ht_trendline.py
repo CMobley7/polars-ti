@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import arctan, copy, isnan, nan, rad2deg, zeros, zeros_like
 from numba import njit
+from numpy import arctan, rad2deg, zeros_like
 
 
 @njit(cache=True)
@@ -75,11 +75,11 @@ def nb_ht_trendline(x):
 # =============================================================================
 # Polars HT_Trendline Implementation (reuses nb_ht_trendline kernel)
 # =============================================================================
-import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.cycles._ht_utils import run_hilbert
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -108,7 +108,7 @@ def ht_trendline(
     from polars_ti.utils import v_talib
 
     def _compute(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         if Imports["talib"] and v_talib(talib):
             from talib import HT_TRENDLINE
 

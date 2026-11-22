@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import arctan, nan, zeros_like
 from numba import njit
+from numpy import arctan, nan, zeros_like
 
 
 @njit(cache=True)
@@ -93,13 +93,14 @@ def nb_mama(x, fastlimit, slowlimit, prenan):
 # =============================================================================
 # Polars MAMA Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr
 from polars_ti.maps import Imports
-from polars_ti.utils._validate import v_expr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._validate import v_expr
 
 
 def mama(
@@ -135,7 +136,7 @@ def mama(
     mama_name, fama_name = f"MAMA{_props}", f"FAMA{_props}"
 
     def compute_mama(s: pl.Series) -> pl.Series:
-        np_close = s.to_numpy().astype(np.float64)
+        np_close = legacy_float_array(s)
 
         if Imports["talib"] and _talib:
             from talib import MAMA as talib_mama

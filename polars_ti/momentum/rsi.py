@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._derived_ma import _first_observed
 from polars_ti.utils._integer_momentum import movement_average, price_changes, scaled_share
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 _PRICE_UNIT_SHIFT = 1074
@@ -134,7 +135,7 @@ def _c_rsi_prices(source: pl.Series, length: int) -> NDArray[np.float64]:
     from talib import RSI, get_unstable_period
 
     if source.is_empty() or source.dtype not in (pl.Int64, pl.UInt64):
-        return RSI(source.to_numpy().astype(np.float64), timeperiod=length)
+        return RSI(legacy_float_array(source), timeperiod=length)
 
     # The binding still owns sentinel, duration, and overflow validation.
     RSI(np.empty(0, dtype=np.float64), timeperiod=length)

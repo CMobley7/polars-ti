@@ -7,8 +7,9 @@ import polars as pl
 from polars_ti._typing import IntoExpr
 from polars_ti.ma import ma
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._polars import POLARS_2, POLARS_21
 from polars_ti.utils._price import integral_prices, wide_price
-from polars_ti.utils._price_schema import price_field_projection
+from polars_ti.utils._price_schema import price_field_projection, shift_materialized_price
 from polars_ti.utils._threshold_ma import (
     exact_threshold_mode,
     price_limits,
@@ -77,7 +78,14 @@ def thermo(
     def choose_magnitude(high_change: pl.Expr, low_change: pl.Expr) -> pl.Expr:
         return pl.when(high_change < low_change).then(low_change).otherwise(high_change)
 
-    def fields(raw: pl.Expr, average: pl.Expr, precise: pl.Expr | None = None) -> pl.Expr:
+    def fields(
+        raw: pl.Expr,
+        average: pl.Expr,
+        precise: pl.Expr | None = None,
+        *,
+        unresolved: bool = False,
+        null_prices: bool = False,
+    ) -> pl.Expr:
         long_threshold, short_threshold = average * pl.lit(long), average * pl.lit(short)
         # Polars orders NaN above finite values. It is an unavailable threshold.
         compare = raw if precise is None else raw.cast(pl.Float64)
@@ -89,15 +97,39 @@ def thermo(
         if asint:
             long_flag, short_flag = long_flag.cast(pl.Int64), short_flag.cast(pl.Int64)
         terms = (raw, average, long_flag, short_flag)
-        if offset != 0:
-            terms = tuple(term.shift(offset) for term in terms)
+        if shifted:
+            # The average and flags plan concrete types even when the raw
+            # magnitude's physical dtype is resolved only during execution.
+            if unresolved:
+                shifted_raw = shift_materialized_price(raw, offset)
+            elif null_prices:
+                # A computed Null can publish Float64 under streaming. Keep
+                # the input extent and give the offset a physical Null Series.
+                shifted_raw = raw.map_batches(
+                    lambda term: pl.repeat(None, len(term), dtype=pl.Null, eager=True),
+                    return_dtype=pl.Null,
+                    is_elementwise=True,
+                ).shift(offset)
+            else:
+                shifted_raw = raw.shift(offset)
+            terms = (
+                shifted_raw,
+                average.shift(offset),
+                long_flag.shift(offset),
+                short_flag.shift(offset),
+            )
         names = ("thermo", "thermo_ma", "thermo_long", "thermo_short")
         return pl.struct(term.alias(name) for term, name in zip(terms, names, strict=True))
 
     high_change = (high_expr - high_expr.shift(drift)).abs()
     low_change = (low_expr.shift(drift) - low_expr).abs()
     old_raw = choose_magnitude(high_change, low_change)
-    legacy = fields(old_raw, ma(mode, old_raw, length, talib=talib))
+    old_average = ma(mode, old_raw, length, talib=talib)
+    shifted = bool(offset != 0)
+    legacy = fields(old_raw, old_average)
+    oversized_period = POLARS_21 and any(
+        type(period) is int and not -(2**63) <= period < 2**63 for period in (drift, offset)
+    )
 
     def raw_dtype(first: pl.DataType, second: pl.DataType, legacy: pl.DataType) -> pl.DataType:
         if integral_dtype(first) and integral_dtype(second):
@@ -114,6 +146,11 @@ def thermo(
     ordinary = fields(raw, ma(mode, raw, length, talib=talib))
 
     def route(first: pl.DataType, second: pl.DataType) -> str:
+        if pl.Unknown in (first, second):
+            # Let the native shift validate an oversized period on Unknown inputs.
+            return "legacy" if oversized_period else "unresolved"
+        if POLARS_2 and shifted and first == second == pl.Null:
+            return "null_offset"
         integers = integral_dtype(first) and integral_dtype(second)
         if integers and retained_average(first, second, _magnitude_bound(first, second), mode, length):
             return "retained"
@@ -130,11 +167,33 @@ def thermo(
         return "ordinary" if integers or real_pair else "legacy"
 
     branches = {"legacy": legacy, "ordinary": ordinary}
+    if POLARS_2:
+        if shifted:
+            branches["null_offset"] = fields(old_raw, old_average, null_prices=True)
+
+        def unresolved_lag(price: pl.Expr) -> pl.Expr:
+            if POLARS_21:
+                # Gathering would turn a reduced scalar into a length-one
+                # vector and discard its native broadcast within a group.
+                return price.pipe_with_dtype(
+                    lambda source, dtype: (
+                        shift_materialized_price(source, drift)
+                        if dtype == pl.Unknown and not source.meta.is_scalar()
+                        else source.shift(drift)
+                    )
+                )
+            return shift_materialized_price(price, drift)
+
+        unresolved_raw = choose_magnitude(
+            (high_expr - unresolved_lag(high_expr)).abs(),
+            (unresolved_lag(low_expr) - low_expr).abs(),
+        )
+        branches["unresolved"] = fields(unresolved_raw, ma(mode, unresolved_raw, length, talib=talib), unresolved=True)
     if exact_threshold_mode(mode):
         precise = price_threshold_average(raw, mode, length, talib, (long, short))
         branches["retained"] = publish_price_threshold(
             raw, precise, lambda value, state: fields(value, state.struct.field("mean"), state)
         )
-    return price_field_projection((high_expr, low_expr), lambda types: route(*types), **branches).alias(
-        f"THERMO_{length}_{int(long)}_{short}"
-    )
+    return price_field_projection(
+        (high_expr, low_expr), lambda types: route(*types), distinguish_unknown=POLARS_2, **branches
+    ).alias(f"THERMO_{length}_{int(long)}_{short}")

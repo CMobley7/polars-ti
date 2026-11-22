@@ -150,6 +150,24 @@ def test_price_fields_keep_finite_materialization_of_declared_unknown_sources(la
     assert source.with_columns(expression).select("price").collect()["price"].to_list() == [10, 8, 9]
 
 
+def test_unknown_drawdown_log_keeps_materialized_float32_arithmetic() -> None:
+    frame = pl.DataFrame({"price": pl.Series([1.0, 0.8, None, 0.9], dtype=pl.Float32), "excluded": [b"x"] * 4})
+    adjusted = pl.when(pl.lit(False)).then(pl.col("excluded") * 1).otherwise(pl.col("price"))
+    source = frame.lazy().with_columns(adjusted=adjusted)
+    assert source.collect_schema()["adjusted"] == pl.Unknown
+
+    close = pl.col("price")
+    expected = frame.select((close.cum_max().log() - close.log()).alias("DD_LOG")).to_series()
+    logarithm = source.select(ti.drawdown("adjusted").struct.field("DD_LOG"))
+    assert logarithm.collect_schema() == {"DD_LOG": pl.Float64}
+    if pl.__version__.startswith("2."):
+        # Newer Polars requires a concrete return type at the unresolved
+        # logarithm boundary. Widen only after computing on the actual Series.
+        expected = expected.cast(pl.Float64)
+    for engine in ("in-memory", "streaming"):
+        assert_series_equal(logarithm.collect(engine=engine)["DD_LOG"], expected, check_exact=True)
+
+
 def test_price_fields_widen_a_known_nested_price_even_with_an_unresolved_sibling() -> None:
     frame = pl.DataFrame(
         {
@@ -728,3 +746,135 @@ def test_invalid_c_ema_period_remains_authoritative_for_raw_fields(indicator: st
             assert query.collect_schema().names() == [field]
         with pytest.raises(Exception, match="TA_BAD_PARAM"):
             query.collect()
+
+
+def test_drawdown_empty_declared_unknown_keeps_projection_schema() -> None:
+    frame = pl.DataFrame(schema={"price": pl.Int16, "excluded": pl.Binary}).lazy()
+    adjusted = pl.when(pl.lit(False)).then(pl.col("excluded") * 1).otherwise(pl.col("price"))
+    frame = frame.with_columns(adjusted=adjusted)
+    assert frame.collect_schema()["adjusted"] == pl.Unknown
+
+    expression = ti.drawdown("adjusted")
+    for query in (frame.select(expression), frame.select(expression.struct.field("DD"))):
+        planned = query.collect_schema()
+        for engine in ("in-memory", "auto", "streaming"):
+            actual = query.collect(engine=engine)
+            assert actual.height == 0
+            assert actual.columns == planned.names()
+            if "DRAWDOWN" in actual:
+                assert actual["DRAWDOWN"].struct.field("DD_LOG").dtype == pl.Float64
+
+
+@pytest.mark.parametrize("offset, expected", [(1, [None, None, 2, 1, 10]), (-1, [2, 1, 10, 3, None])])
+def test_thermo_offsets_on_declared_unknown_prices(offset: int, expected: list[int | None]) -> None:
+    frame = pl.DataFrame(
+        {
+            "price": pl.Series([10, 8, 9, 15, 12], dtype=pl.Int16),
+            "low": pl.Series([1, 2, 1, 11, 10], dtype=pl.Int16),
+            "excluded": [b"a"] * 5,
+        }
+    ).lazy()
+    adjusted = pl.when(pl.lit(False)).then(pl.col("excluded") * 1).otherwise(pl.col("price"))
+    frame = frame.with_columns(adjusted=adjusted)
+    expression = ti.thermo("adjusted", "low", length=2, talib=False, offset=offset)
+    query = frame.select(expression.struct.field("thermo"))
+    assert query.collect_schema() == {"thermo": pl.Unknown}
+    engines = ("in-memory", "auto", "streaming") if pl.__version__.startswith("2.") else ("in-memory", "auto")
+    for engine in engines:
+        assert_series_equal(query.collect(engine=engine)["thermo"], pl.Series("thermo", expected, dtype=pl.Int16))
+
+
+@pytest.mark.parametrize("length", [1, 2, 3])
+def test_thermo_computed_null_prices_on_three_rows(length: int) -> None:
+    frame = pl.DataFrame({"close": [None] * 3, "low": [None] * 3}).lazy()
+    high, low = pl.col("close") / 2.0, pl.col("low") / 2.0
+    query = frame.select(ti.thermo(high, low, length=length, talib=False).struct.unnest())
+    expected = query.collect(engine="in-memory")
+    assert expected["thermo"].to_list() == [None] * 3
+    for engine in ("auto", "streaming"):
+        actual = query.collect(engine=engine)
+        assert actual.height == 3
+        assert actual["thermo"].to_list() == [None] * 3
+        assert actual.select("thermo_ma", "thermo_long", "thermo_short").equals(
+            expected.select("thermo_ma", "thermo_long", "thermo_short")
+        )
+
+
+@pytest.mark.parametrize("indicator", ["drawdown", "thermo", "smc"])
+def test_public_windows_over_unknown_int16_keep_group_edges(indicator: str) -> None:
+    frame = pl.DataFrame(
+        {
+            "group": [0, 0, 1, 1],
+            "price": pl.Series([10, 8, 9, 7], dtype=pl.Int16),
+            "low": pl.Series([1, 2, 1, 2], dtype=pl.Int16),
+            "excluded": [b"x"] * 4,
+        }
+    )
+    adjusted = pl.when(pl.lit(False)).then(pl.col("excluded") * 1).otherwise(pl.col("price"))
+    source = frame.lazy().with_columns(adjusted=adjusted)
+    assert source.collect_schema()["adjusted"] == pl.Unknown
+
+    def leaf(column: str) -> pl.Expr:
+        if indicator == "drawdown":
+            return ti.drawdown(column).struct.field("DD")
+        if indicator == "thermo":
+            return ti.thermo(column, "low", length=2, talib=False).struct.field("thermo")
+        return ti.smc(column, column, "low", "low", abr_length=1, vol_length=2, talib=False).struct.field(
+            "SMCbi_1_50_2_5"
+        )
+
+    unknown = source.select(leaf("adjusted").over("group"))
+    known = source.select(leaf("price").over("group"))
+    assert unknown.collect_schema().dtypes() == [pl.Unknown]
+    known_dtype = pl.Int32 if indicator == "smc" else pl.UInt16
+    assert known.collect_schema().dtypes() == [known_dtype]
+    for engine in ("auto", "in-memory"):
+        result = unknown.collect(engine=engine)
+        reference = known.collect(engine=engine)
+        assert result.dtypes == [pl.Int16]
+        assert reference.dtypes == [known_dtype]
+        assert_frame_equal(result, reference.cast(pl.Int16), check_exact=True)
+        if indicator == "drawdown":
+            assert result["DD"].to_list() == [0, 2, 0, 2]
+
+
+@pytest.mark.parametrize("size", range(1, 7))
+@pytest.mark.parametrize("offset", [-1, 1])
+def test_thermo_offsets_on_flat_computed_null_prices(size: int, offset: int) -> None:
+    frame = pl.DataFrame({"high": [None] * size, "low": [None] * size}).lazy()
+    high, low = pl.col("high") / 2.0, pl.col("low") / 2.0
+    expr = ti.thermo(high, low, length=2, talib=False, offset=offset)
+    query = frame.select(expr)
+    expected = query.collect(engine="in-memory").to_series().struct.unnest()
+    engines = ("auto",) if pl.__version__ == "1.44.2" else ("auto", "streaming")
+    for engine in engines:
+        result = query.collect(engine=engine).to_series().struct.unnest()
+        assert result.height == size
+        assert result["thermo"].to_list() == [None] * size
+        assert result.drop("thermo").equals(expected.drop("thermo"))
+        assert frame.select(expr.struct.field("thermo")).collect(engine=engine).to_series().to_list() == [None] * size
+
+
+@pytest.mark.parametrize("indicator", ["smc", "thermo"])
+@pytest.mark.parametrize("offset", [-1, 1])
+def test_grouped_fields_preserve_computed_null_offsets(indicator: str, offset: int) -> None:
+    frame = pl.DataFrame({"group": [0, 0, 1, 1, 1, 2], "high": [None] * 6, "low": [None] * 6}).lazy()
+    high, low = pl.col("high") / 2.0, pl.col("low") / 2.0
+    if indicator == "smc":
+        expr = ti.smc(high, high, low, low, abr_length=2, vol_length=2, talib=False, offset=offset)
+        fields = ("SMCbi_2_50_2_5", "SMCti_2_50_2_5")
+    else:
+        expr = ti.thermo(high, low, length=2, talib=False, offset=offset)
+        fields = ("thermo",)
+    aggregate = frame.group_by("group", maintain_order=True).agg(expr)
+    window = frame.select(expr.over("group"))
+    dtype = pl.Float64 if pl.__version__ == "1.41.1" else pl.Null
+    for engine in ("in-memory", "auto", "streaming"):
+        grouped = aggregate.collect(engine=engine)
+        result = window.collect(engine=engine)
+        assert grouped.to_series(1).list.len().to_list() == [2, 3, 1]
+        grouped_fields = grouped.to_series(1).explode().struct.unnest()
+        window_fields = result.to_series().struct.unnest()
+        assert_frame_equal(grouped_fields, window_fields, check_exact=True)
+        for field in fields:
+            assert_series_equal(window_fields[field], pl.Series(field, [None] * 6, dtype=dtype))

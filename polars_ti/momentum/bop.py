@@ -7,15 +7,16 @@ from numbers import Integral
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._price import (
     as_c_prices,
     c_price_result,
     integral_prices,
+    legacy_float_array,
     needs_wide_prices,
     price_difference,
     wide_price,
 )
-from polars_ti.utils._prefix import run_after_prefix
 from polars_ti.utils._validate import v_expr
 
 # The largest eligible body is UInt64 max minus Int64 min.
@@ -75,10 +76,10 @@ def bop(
                 valid = pl.all_horizontal(pl.col(name).is_finite() for name in names)
                 exact = pl.when(valid).then(pl.when(price_range <= 0).then(0.0).otherwise(ratio) * scalar)
                 return c_price_result(as_c_prices(df, names), exact)
-            o = open_price.to_numpy().astype(np.float64)
-            h = high.to_numpy().astype(np.float64)
-            l = low.to_numpy().astype(np.float64)
-            c = close.to_numpy().astype(np.float64)
+            o = legacy_float_array(open_price)
+            h = legacy_float_array(high)
+            l = legacy_float_array(low)
+            c = legacy_float_array(close)
             result = run_after_prefix((o, h, l, c), lambda arrays: (TALIB_BOP(*arrays),))[0]
             result[~(np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(c))] = np.nan
             # TA-Lib BOP is fixed at scalar=1.0; honor a non-default scalar with a

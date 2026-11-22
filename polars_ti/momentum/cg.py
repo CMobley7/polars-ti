@@ -9,6 +9,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_linear, scaled_window_linear
 from polars_ti.utils._validate import v_expr
 
@@ -57,7 +58,7 @@ def cg(
     _offset = offset
 
     def compute_cg(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = nb_cg(arr, _length)
 
         if _offset != 0:

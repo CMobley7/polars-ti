@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-from numpy import sqrt, zeros
 from numba import njit
 
 
@@ -42,11 +41,12 @@ def nb_hwc(close, na, nb, nc, nd, scalar):
 # =============================================================================
 # Polars HWC Implementation (Numba @njit via map_batches)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -101,7 +101,7 @@ def hwc(
     _offset = offset
 
     def compute_hwc(s: pl.Series) -> pl.Series:
-        np_close = s.to_numpy().astype(np.float64)
+        np_close = legacy_float_array(s)
         result, upper, lower = run_after_prefix(
             (np_close,), lambda arrays: nb_hwc(arrays[0], _na, _nb, _nc, _nd, _scalar), outputs=3
         )

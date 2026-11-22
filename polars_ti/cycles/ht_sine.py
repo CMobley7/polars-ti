@@ -7,6 +7,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.cycles._ht_utils import run_hilbert
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -35,14 +36,14 @@ def ht_sine(
             - leadsine: sin(dcphase + 45°) (Float64)
     """
     close_expr = v_expr(close)
+    from polars_ti.cycles._ht_pipeline import nb_ht_pipeline
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
-    from polars_ti.cycles._ht_pipeline import nb_ht_pipeline
 
     _use_talib = Imports["talib"] and v_talib(talib)
 
     def _compute(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         if _use_talib:
             from talib import HT_SINE
 

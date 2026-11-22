@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import copy, cos, exp, zeros_like
 from numba import njit
+from numpy import copy, cos, exp
 
 
 @njit(cache=True)
@@ -25,10 +25,11 @@ def nb_ssf3(x, n, pi, sqrt3):
 # =============================================================================
 # Polars SSF3 Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -56,7 +57,7 @@ def ssf3(
     close_expr = v_expr(close)
 
     def compute_ssf3(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         # Use existing Numba kernel directly
         result = nb_ssf3(arr, length, pi, sqrt3)
         if offset != 0:

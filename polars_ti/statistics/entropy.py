@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
 
@@ -62,7 +63,7 @@ def entropy(
 
     def compute_entropy(s: pl.Series) -> pl.Series:
         """Compute entropy using Numba kernel."""
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = nb_entropy(arr, _length, _base)
         return pl.Series(result)
 

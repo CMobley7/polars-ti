@@ -8,6 +8,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import FloatArray, run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -110,9 +111,9 @@ def psar(
 
     def _compute(s: pl.Series) -> pl.Series:
         data = s.struct.unnest()
-        h = data["_h"].to_numpy().astype(np.float64)
-        l_ = data["_l"].to_numpy().astype(np.float64)
-        c_arr = data["_c"].to_numpy().astype(np.float64)
+        h = legacy_float_array(data["_h"])
+        l_ = legacy_float_array(data["_l"])
+        c_arr = legacy_float_array(data["_c"])
 
         def compute(arrays: tuple[FloatArray, ...]) -> tuple[FloatArray, ...]:
             h_valid, l_valid, c_valid = arrays

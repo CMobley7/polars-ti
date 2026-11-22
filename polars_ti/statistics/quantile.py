@@ -9,6 +9,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_quantile
 from polars_ti.utils._validate import v_expr
 
@@ -49,7 +50,7 @@ def quantile(
 
     def compute_quantile(s: pl.Series) -> pl.Series:
         """Compute quantile using Numba kernel."""
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = nb_quantile(arr, _length, _q)
         return pl.Series(result)
 

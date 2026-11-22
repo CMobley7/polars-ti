@@ -2,11 +2,12 @@
 # =============================================================================
 # Polars WAD (Williams Accumulation/Distribution) Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -81,9 +82,9 @@ def wad(
 
     def _compute(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        h = df["_high"].to_numpy().astype(np.float64)
-        lo = df["_low"].to_numpy().astype(np.float64)
-        c = df["_close"].to_numpy().astype(np.float64)
+        h = legacy_float_array(df["_high"])
+        lo = legacy_float_array(df["_low"])
+        c = legacy_float_array(df["_close"])
         result = nb_wad(h, lo, c)
         return pl.Series(result)
 

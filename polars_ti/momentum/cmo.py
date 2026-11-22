@@ -2,12 +2,13 @@
 # =============================================================================
 # Polars CMO Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -102,7 +103,7 @@ def cmo(
         def compute_cmo_talib(s: pl.Series) -> pl.Series:
             from talib import CMO as TALIB_CMO
 
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             # TA-Lib CMO hardcodes scalar=100; rescale so user ``scalar`` takes
             # effect. At scalar=100 this is an exact *1.0 no-op.
             result = TALIB_CMO(arr, timeperiod=_length) * (_scalar / 100.0)
@@ -117,7 +118,7 @@ def cmo(
         _drift = drift
 
         def compute_cmo_native(s: pl.Series) -> pl.Series:
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             return pl.Series(_nb_cmo(arr, _length, _drift, _scalar))
 
         cmo_expr = close_expr.map_batches(compute_cmo_native, return_dtype=pl.Float64)

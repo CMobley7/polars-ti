@@ -10,8 +10,8 @@ from numpy.typing import NDArray
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.maps import Imports
 from polars_ti.utils import v_talib
-from polars_ti.utils._candles import high_low_range, real_body
 from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -114,10 +114,10 @@ def cdl_doji(
 
             data = s.struct.unnest()
             raw = CDLDOJI(
-                data["_o"].to_numpy().astype(np.float64),
-                data["_h"].to_numpy().astype(np.float64),
-                data["_l"].to_numpy().astype(np.float64),
-                data["_c"].to_numpy().astype(np.float64),
+                legacy_float_array(data["_o"]),
+                legacy_float_array(data["_h"]),
+                legacy_float_array(data["_l"]),
+                legacy_float_array(data["_c"]),
             )
             hit = raw != 0
             if _asint:
@@ -140,7 +140,7 @@ def cdl_doji(
 
     def compute_native(struct: pl.Series) -> pl.Series:
         data = struct.struct.unnest()
-        opening, highs, lows, closing = (data[name].to_numpy().astype(np.float64) for name in ("_o", "_h", "_l", "_c"))
+        opening, highs, lows, closing = (legacy_float_array(data[name]) for name in ("_o", "_h", "_l", "_c"))
         start = first_finite_index((opening, highs, lows, closing))
         hits, known = _doji_native(opening, highs, lows, closing, start, length, 0.01 * factor)
         if asint:

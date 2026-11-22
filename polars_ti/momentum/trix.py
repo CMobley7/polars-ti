@@ -2,11 +2,12 @@
 # =============================================================================
 # Polars TRIX Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -107,7 +108,7 @@ def trix(
         def compute_trix(s: pl.Series) -> pl.Series:
             from talib import TRIX as _TRIX
 
-            trix = _TRIX(s.to_numpy().astype(np.float64), timeperiod=_length)
+            trix = _TRIX(legacy_float_array(s), timeperiod=_length)
             trix_signal = _sma_numba(trix, _signal)
             return pl.DataFrame({f"TRIX{_props}": trix, f"TRIXs{_props}": trix_signal}).to_struct("TRIX")
 

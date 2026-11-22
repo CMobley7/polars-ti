@@ -19,6 +19,7 @@ from polars_ti.utils._price import (
     declared_decimal_prices,
     finite_observation,
     integral_prices,
+    legacy_float_array,
     price_difference,
     wide_price_route,
 )
@@ -63,7 +64,7 @@ def _c_willr(frame: pl.DataFrame, length: int) -> pl.Series:
     names = ("high", "low", "close")
     high, low, close = (frame[name] for name in names)
     if frame.is_empty() or not frame["exact"][0]:
-        return pl.Series(WILLR(*(price.to_numpy().astype(np.float64) for price in (high, low, close)), length))
+        return pl.Series(WILLR(*(legacy_float_array(price) for price in (high, low, close)), length))
 
     source = as_c_prices(frame, names, legacy_excluded_conversion=True)
     if isinstance(length, np.timedelta64):

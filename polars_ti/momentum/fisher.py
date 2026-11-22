@@ -9,6 +9,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -69,8 +70,8 @@ def fisher(
 
     def compute_fisher(s: pl.Series) -> pl.Series:
         df = s.struct.unnest()
-        high_arr = df["high"].to_numpy().astype(np.float64)
-        low_arr = df["low"].to_numpy().astype(np.float64)
+        high_arr = legacy_float_array(df["high"])
+        low_arr = legacy_float_array(df["low"])
 
         # HL2
         hl2_arr = (high_arr + low_arr) / 2.0

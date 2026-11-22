@@ -7,6 +7,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme, rolling_sum
 from polars_ti.utils._validate import v_expr, v_pos_int
 
@@ -130,7 +131,7 @@ def msw(
     _offset = offset
 
     def _compute(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         sine_arr, lead_arr = nb_msw(arr, _period)
         return pl.DataFrame(
             {

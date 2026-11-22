@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import isnan, nan, uintc, zeros_like
 from numba import njit
+from numpy import nan, uintc, zeros_like
 
 
 @njit(cache=True)
@@ -37,10 +37,11 @@ def nb_atrts(x, ma, atr_, length, ma_length):
 # =============================================================================
 # Polars ATRTS Implementation (Composition: pl_atr + pl_ma + nb_atrts kernel)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -77,8 +78,8 @@ def atrts(
     Returns:
         pl.Expr: ATRTS expression
     """
-    from polars_ti.volatility.atr import atr
     from polars_ti.ma import ma
+    from polars_ti.volatility.atr import atr
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
@@ -92,7 +93,7 @@ def atrts(
 
     def compute_atrts(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        close_arr = df["_close"].to_numpy().astype(np.float64)
+        close_arr = legacy_float_array(df["_close"])
         atr_arr = df["_atr"].to_numpy().astype(np.float64) * _multiplier
         ma_arr = df["_ma"].to_numpy().astype(np.float64)
 

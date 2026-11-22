@@ -2,13 +2,14 @@
 # =============================================================================
 # Polars TOS_STDEVALL Implementation (Numba @njit kernel)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
-from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
+from polars_ti._typing import IntoExpr
 from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._validate import v_expr
 
 
 @njit(cache=True)
@@ -101,7 +102,7 @@ def tos_stdevall(
 
     def compute_stdevall(s: pl.Series) -> pl.Series:
         """Compute TOS_STDEVALL using Numba kernels."""
-        full = s.to_numpy().astype(np.float64)
+        full = legacy_float_array(s)
         n = len(full)
 
         # Use length or full series. When a length is given, the regression is

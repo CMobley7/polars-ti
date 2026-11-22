@@ -218,6 +218,7 @@ import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -250,8 +251,8 @@ def zigzag(
 
     def _compute(s: pl.Series) -> pl.Series:
         data = s.struct.unnest()
-        h = data["_h"].to_numpy().astype(np.float64)
-        l_ = data["_l"].to_numpy().astype(np.float64)
+        h = legacy_float_array(data["_h"])
+        l_ = legacy_float_array(data["_l"])
 
         hli, hls, hlv = nb_rolling_hl(h, l_, legs)
 

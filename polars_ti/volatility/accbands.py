@@ -6,12 +6,19 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
 from polars_ti.maps import Imports
-from polars_ti.utils._math import non_zero_range
-from polars_ti.utils._price import c_first_row, c_period, needs_wide_prices, price_difference, price_sum
-from polars_ti.utils._validate import v_expr
 from polars_ti.utils import v_talib
+from polars_ti.utils._math import non_zero_range
+from polars_ti.utils._price import (
+    c_first_row,
+    c_period,
+    legacy_float_array,
+    needs_wide_prices,
+    price_difference,
+    price_sum,
+)
+from polars_ti.utils._validate import v_expr
 
 
 def _accbands_c_exact(
@@ -100,7 +107,7 @@ def accbands(
                 upper, mid, lower = _accbands_c_exact(df, effective)
             else:
                 upper, mid, lower = ACCBANDS(
-                    *(column.to_numpy().astype(np.float64) for column in (high, low, close)), timeperiod=_length
+                    *(legacy_float_array(column) for column in (high, low, close)), timeperiod=_length
                 )
 
             if _offset != 0:

@@ -2,12 +2,13 @@
 # =============================================================================
 # Polars HILO Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
 from polars_ti.ma import ma
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -86,7 +87,7 @@ def hilo(
 
     def compute_hilo(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        close_np = df["_close"].to_numpy().astype(np.float64)
+        close_np = legacy_float_array(df["_close"])
         high_ma_np = df["_high_ma"].to_numpy().astype(np.float64)
         low_ma_np = df["_low_ma"].to_numpy().astype(np.float64)
 

@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import (
     compensated_add,
     needs_scaling,
@@ -110,7 +111,6 @@ def linreg(
     Returns:
         pl.Expr: LINREG expression for lazy evaluation
     """
-    import numpy as np
 
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
@@ -124,7 +124,7 @@ def linreg(
 
     # LINREG is complex with multiple modes - use map_batches
     def compute_linreg(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
 
         if _use_talib and not (angle or degrees or intercept or r or slope or tsf):
             # Basic LINREG - can use TA-Lib

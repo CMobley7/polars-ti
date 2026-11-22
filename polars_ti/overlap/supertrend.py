@@ -6,9 +6,10 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
 from polars_ti.overlap.hl2 import hl2
 from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 from polars_ti.volatility.atr import atr
 
@@ -110,7 +111,7 @@ def supertrend(
 
     def compute_supertrend(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        close_arr = df["_close"].to_numpy().astype(np.float64)
+        close_arr = legacy_float_array(df["_close"])
         hl2_arr = df["_hl2"].to_numpy().astype(np.float64)
         atr_arr = df["_atr"].to_numpy().astype(np.float64)
 

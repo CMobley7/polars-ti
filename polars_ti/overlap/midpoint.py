@@ -5,7 +5,7 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._price import c_period, c_rolling_midpoint, needs_wide_prices, price_average
+from polars_ti.utils._price import c_period, c_rolling_midpoint, legacy_float_array, needs_wide_prices, price_average
 from polars_ti.utils._validate import v_expr
 
 
@@ -29,9 +29,9 @@ def midpoint(
     Returns:
         pl.Expr: MIDPOINT expression for lazy evaluation
     """
+
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
-    import numpy as np
 
     close_expr = v_expr(close)
     if close_expr is None:
@@ -48,7 +48,7 @@ def midpoint(
             if needs_wide_prices(s):
                 effective = c_period(_length, TALIB_MIDPOINT, 1)
                 return c_rolling_midpoint(s.alias("price").to_frame(), "price", "price", effective)
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             result = TALIB_MIDPOINT(arr, timeperiod=_length)
             return pl.Series(result)
 

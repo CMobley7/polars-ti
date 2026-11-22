@@ -8,6 +8,8 @@ import polars as pl
 import polars.selectors as cs
 from numpy.typing import NDArray
 
+from polars_ti.utils._polars import POLARS_21
+
 _EXCLUDED_INTEGERS = cs.by_dtype(pl.Int128, pl.UInt128)
 _SUPPORTED_INTEGERS = cs.integer() - _EXCLUDED_INTEGERS
 _WIDE_INTEGERS = (pl.Int64, pl.UInt64)
@@ -147,6 +149,15 @@ def needs_wide_sum(*prices: pl.Series, weights: tuple[int, ...] | None = None) -
     )
 
 
+def legacy_float_array(values: pl.Series) -> NDArray[np.float64]:
+    """Convert to doubles, preserving the historical nullable 128-bit lane."""
+    if POLARS_21 and values.dtype in (pl.Int128, pl.UInt128) and (values.is_empty() or values.has_nulls()):
+        # The old NumPy interop used a floating buffer for nullable integers.
+        # Newer Polars also rejects that representation for 128-bit input.
+        values = values.cast(pl.Float64)
+    return values.to_numpy().astype(np.float64)
+
+
 def as_c_prices(
     frame: pl.DataFrame, names: tuple[str, ...], *, legacy_excluded_conversion: bool = False
 ) -> pl.DataFrame:
@@ -157,7 +168,7 @@ def as_c_prices(
     """
     if legacy_excluded_conversion:
         frame = frame.with_columns(
-            pl.Series(name, frame[name].to_numpy().astype(np.float64))
+            pl.Series(name, legacy_float_array(frame[name]))
             for name in names
             if frame[name].dtype in (pl.Int128, pl.UInt128)
         )
@@ -199,7 +210,7 @@ def c_price_average(
     if needs_wide_sum(*operands, weights=weights):
         result = price_average(*(pl.col(name) for name in names), weights=weights)
         return c_price_result(as_c_prices(frame, names), result)
-    return pl.Series(compute(*(price.to_numpy().astype(np.float64) for price in operands)))
+    return pl.Series(compute(*(legacy_float_array(price) for price in operands)))
 
 
 def c_period(

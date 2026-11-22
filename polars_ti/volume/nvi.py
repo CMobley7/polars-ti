@@ -39,9 +39,9 @@ def nvi(
     if close_expr is None or volume_expr is None:
         return None
 
-    vol_decreased = (
-        pl.when(integral_prices(volume_expr)).then(volume_expr < volume_expr.shift()).otherwise(volume_expr.diff() < 0)
-    )
+    integral_volume = integral_prices(volume_expr)
+    legacy_volume = pl.when(~integral_volume).then(volume_expr)
+    vol_decreased = pl.when(integral_volume).then(volume_expr < volume_expr.shift()).otherwise(legacy_volume.diff() < 0)
     lagged_close = close_expr.shift(length)
     legacy_factor = 1.0 + roc(close_expr, length=length, scalar=1.0, talib=False, offset=0)
     # Form the price ratio directly so a small positive factor survives a deep decline.

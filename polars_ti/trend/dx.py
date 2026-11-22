@@ -3,9 +3,9 @@
 # Polars DX (Directional Index) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -42,9 +42,9 @@ def dx(
     Returns:
         pl.Expr: DX expression
     """
-    from polars_ti.maps import Imports
-    from polars_ti.utils import v_talib, v_mamode
     from polars_ti.ma import ma
+    from polars_ti.maps import Imports
+    from polars_ti.utils import v_mamode, v_talib
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
@@ -64,9 +64,9 @@ def dx(
 
         def compute_dx(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            h = df["_h"].to_numpy().astype(np.float64)
-            l_ = df["_l"].to_numpy().astype(np.float64)
-            c = df["_c"].to_numpy().astype(np.float64)
+            h = legacy_float_array(df["_h"])
+            l_ = legacy_float_array(df["_l"])
+            c = legacy_float_array(df["_c"])
             from talib import DX as TALIB_DX
 
             result = TALIB_DX(h, l_, c, timeperiod=_length)

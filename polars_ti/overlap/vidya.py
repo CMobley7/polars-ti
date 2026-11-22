@@ -27,11 +27,12 @@ def nb_vidya(close, abs_cmo, alpha, length):
 # =============================================================================
 # Polars VIDYA Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -75,7 +76,7 @@ def vidya(
     _use_talib = Imports["talib"] and v_talib(talib) and drift == 1
 
     def compute_vidya(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         n = len(arr)
 
         # Calculate alpha

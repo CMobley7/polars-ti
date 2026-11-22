@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -142,9 +143,9 @@ def stochf(
         def compute_stochf_talib(s: pl.Series) -> pl.Series:
             from talib import STOCHF as TALIB_STOCHF
 
-            high_arr = s.struct.field("high").to_numpy().astype(np.float64)
-            low_arr = s.struct.field("low").to_numpy().astype(np.float64)
-            close_arr = s.struct.field("close").to_numpy().astype(np.float64)
+            high_arr = legacy_float_array(s.struct.field("high"))
+            low_arr = legacy_float_array(s.struct.field("low"))
+            close_arr = legacy_float_array(s.struct.field("close"))
 
             stochf_k, stochf_d = TALIB_STOCHF(
                 high_arr,
@@ -178,9 +179,9 @@ def stochf(
     else:
         # Pure Polars + Numba path
         def compute_stochf_numba(s: pl.Series) -> pl.Series:
-            high_arr = s.struct.field("high").to_numpy().astype(np.float64)
-            low_arr = s.struct.field("low").to_numpy().astype(np.float64)
-            close_arr = s.struct.field("close").to_numpy().astype(np.float64)
+            high_arr = legacy_float_array(s.struct.field("high"))
+            low_arr = legacy_float_array(s.struct.field("low"))
+            close_arr = legacy_float_array(s.struct.field("close"))
 
             stochf_k, stochf_d = _stochf_core(high_arr, low_arr, close_arr, _k, _d)
             if _mamode != "sma":

@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -91,18 +92,18 @@ def avwap(
     _props = f"_{left_strength}_{right_strength}"
 
     def compute_avwap_high(df: pl.DataFrame) -> pl.Series:
-        h = df["high"].to_numpy().astype(np.float64)
-        c = df["close"].to_numpy().astype(np.float64)
-        v = df["volume"].to_numpy().astype(np.float64)
+        h = legacy_float_array(df["high"])
+        c = legacy_float_array(df["close"])
+        v = legacy_float_array(df["volume"])
 
         pivot_highs = _nb_find_pivots(h, _left, _right, True)
         avwap_high = _nb_avwap(c, v, pivot_highs)
         return pl.Series(f"AVWAPH{_props}", avwap_high)
 
     def compute_avwap_low(df: pl.DataFrame) -> pl.Series:
-        l = df["low"].to_numpy().astype(np.float64)
-        c = df["close"].to_numpy().astype(np.float64)
-        v = df["volume"].to_numpy().astype(np.float64)
+        l = legacy_float_array(df["low"])
+        c = legacy_float_array(df["close"])
+        v = legacy_float_array(df["volume"])
 
         pivot_lows = _nb_find_pivots(l, _left, _right, False)
         avwap_low = _nb_avwap(c, v, pivot_lows)

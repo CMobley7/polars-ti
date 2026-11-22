@@ -36,6 +36,7 @@ import polars as pl
 from numba import njit as _njit_trama
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -76,7 +77,7 @@ def trama(
     _mamode = (mamode or "sma").lower()
 
     def _compute(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         n = len(arr)
 
         # Rolling highest/lowest using Numba

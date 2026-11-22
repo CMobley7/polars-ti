@@ -7,6 +7,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -60,8 +61,8 @@ def aroon(
 
     def _compute(s: pl.Series) -> pl.Series:
         data = s.struct.unnest()
-        h = data["_high"].to_numpy().astype(np.float64)
-        l_ = data["_low"].to_numpy().astype(np.float64)
+        h = legacy_float_array(data["_high"])
+        l_ = legacy_float_array(data["_low"])
         if _use_talib:
             from talib import AROON as _AROON
             from talib import AROONOSC as _AROONOSC

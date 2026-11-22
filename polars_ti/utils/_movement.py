@@ -42,7 +42,16 @@ def _scaled_comparison(left: pl.Expr, right: pl.Expr, factor: float, rising: boo
     )
 
 
-def direction(close: pl.Expr, length: int, strict: bool, drift: int, factor: float | None, *, rising: bool) -> pl.Expr:
+def direction(
+    close: pl.Expr,
+    length: int,
+    strict: bool,
+    drift: int,
+    factor: float | None,
+    *,
+    rising: bool,
+    guarded_diff: bool = True,
+) -> pl.Expr:
     """Retain direction windows while comparing supported integer operands exactly."""
     adjusted = close if factor is None else factor * close
     eligible = integral_prices(close)
@@ -69,7 +78,7 @@ def direction(close: pl.Expr, length: int, strict: bool, drift: int, factor: flo
             result = result & steps.shift(2 - drift).cast(pl.Boolean)
         return result.fill_null(False)
 
-    delta = adjusted.diff(length)
+    delta = (pl.when(~eligible).then(adjusted) if guarded_diff and finite_factor else adjusted).diff(length)
     legacy = compare(delta, 0) & delta.is_not_nan() & delta.is_not_null()
     if not finite_factor:
         return legacy

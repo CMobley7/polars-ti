@@ -16,7 +16,7 @@ from polars_ti.utils._gap_restart import (
     run_finite_spans,
 )
 from polars_ti.utils._prefix import FloatArray, run_after_prefix
-from polars_ti.utils._price import c_period
+from polars_ti.utils._price import c_period, legacy_float_array
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
 
@@ -142,13 +142,13 @@ def kama(
         def compute_kama(s: pl.Series) -> pl.Series:
             from talib import KAMA
 
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             return _shifted_kama(KAMA(arr, timeperiod=length), offset)
 
     else:
 
         def compute_kama(s: pl.Series) -> pl.Series:
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             result = run_after_prefix((arr,), lambda arrays: (_kama_numba(arrays[0], length, fast, slow),))[0]
             return _shifted_kama(result, offset)
 

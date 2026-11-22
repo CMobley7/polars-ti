@@ -2,11 +2,12 @@
 # =============================================================================
 # Polars MCGD Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -55,7 +56,7 @@ def mcgd(
     close_expr = v_expr(close)
 
     def compute_mcgd(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = nb_mcgd(arr, length, c)
         if offset != 0:
             result = np.roll(result, offset)

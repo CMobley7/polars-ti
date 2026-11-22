@@ -7,6 +7,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
 
@@ -80,9 +81,9 @@ def kdj(
 
     def compute(s: pl.Series) -> pl.Series:
         df = s.struct.unnest()
-        h_arr = df["high"].to_numpy().astype(np.float64)
-        l_arr = df["low"].to_numpy().astype(np.float64)
-        c_arr = df["close"].to_numpy().astype(np.float64)
+        h_arr = legacy_float_array(df["high"])
+        l_arr = legacy_float_array(df["low"])
+        c_arr = legacy_float_array(df["close"])
         n = len(h_arr)
 
         # Rolling max/min with window = _length

@@ -8,8 +8,9 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.ma import ma
+from polars_ti.utils._polars import POLARS_2
 from polars_ti.utils._price import wide_price
-from polars_ti.utils._price_schema import price_field_projection
+from polars_ti.utils._price_schema import price_field_projection, shift_materialized_price
 from polars_ti.utils._threshold_ma import (
     exact_threshold_mode,
     price_limits,
@@ -111,6 +112,8 @@ def smc(
         abr: pl.Expr,
         high_volatility: pl.Expr,
         carrier: pl.DataTypeExpr | None = None,
+        *,
+        unresolved: bool = False,
     ) -> pl.Expr:
         def imbalance(change: pl.Expr) -> tuple[pl.Expr, pl.Expr, pl.Expr]:
             if carrier is None:
@@ -123,23 +126,41 @@ def smc(
             exceeds = pl.when(abr > 0).then(numerator > abr).otherwise(percent > 1)
             return (change > 0) & exceeds, change.cast(carrier), percent
 
-        bottom_flag, bottom, bottom_pct = imbalance(low_price - high_price.shift(2))
-        top_flag, top, top_pct = imbalance(low_price.shift(2) - high_price)
+        high_lag = shift_materialized_price(high_price, 2) if unresolved else high_price.shift(2)
+        low_lag = shift_materialized_price(low_price, 2) if unresolved else low_price.shift(2)
+        bottom_flag, bottom, bottom_pct = imbalance(low_price - high_lag)
+        top_flag, top, top_pct = imbalance(low_lag - high_price)
         if asint:
             high_volatility = high_volatility.cast(pl.Int64)
             bottom_flag, top_flag = bottom_flag.cast(pl.Int64), top_flag.cast(pl.Int64)
         terms = (high_volatility, bottom_flag, bottom, bottom_pct, top_flag, top, top_pct)
-        if offset != 0:
-            terms = tuple(term.shift(offset) for term in terms)
+
+        def publish(term: pl.Expr, name: str) -> pl.Expr:
+            # Flags already have a concrete dtype for the legacy shift and fill.
+            if unresolved and name in {"SMCbi", "SMCbp", "SMCti", "SMCtp"}:
+                if shifted:
+                    term = shift_materialized_price(term, offset)
+                # Fill positions to keep the materialized numeric dtype.
+                index = pl.when(term.is_not_null()).then(pl.int_range(term.len()))
+                return term.gather(index.forward_fill().backward_fill())
+            if shifted:
+                term = term.shift(offset)
+            return term.forward_fill().backward_fill()
+
         names = ("SMChv", "SMCbf", "SMCbi", "SMCbp", "SMCtf", "SMCti", "SMCtp")
-        return pl.struct(
-            term.forward_fill().backward_fill().alias(f"{name}{_props}")
-            for term, name in zip(terms, names, strict=True)
-        )
+        return pl.struct(publish(term, name).alias(f"{name}{_props}") for term, name in zip(terms, names, strict=True))
 
     legacy_abr = high_col.rolling_max(window_size=abr_length) - low_col.rolling_min(window_size=abr_length)
     hld = high_col - low_col + eps
-    legacy = fields(high_col, low_col, legacy_abr, hld > (vol_ratio * ma(mode, hld, vol_length, talib=talib)))
+    legacy_volatility = hld > (vol_ratio * ma(mode, hld, vol_length, talib=talib))
+    shifted = bool(offset != 0)
+    legacy = fields(high_col, low_col, legacy_abr, legacy_volatility)
+
+    def batch_abr(prices: list[pl.Series]) -> pl.Series:
+        high, low = prices
+        abr = high.rolling_max(window_size=abr_length) - low.rolling_min(window_size=abr_length)
+        return abr.cast(pl.Float64)
+
     high_wide, low_wide = wide_price(high_col), wide_price(low_col)
     exact_abr = high_wide.rolling_max(window_size=abr_length) - low_wide.rolling_min(window_size=abr_length)
     price_range = high_wide - low_wide
@@ -150,6 +171,11 @@ def smc(
     ordinary = fields(high_wide, low_wide, exact_abr, real_range > (vol_ratio * ordinary_avg), carrier)
 
     branches = {"legacy": legacy, "ordinary": ordinary}
+    if POLARS_2:
+        # The streamed rolling node needs a concrete dtype even though the
+        # observed range can be evaluated in the original physical type.
+        unresolved_abr = pl.map_batches([high_col, low_col], batch_abr, return_dtype=pl.Float64)
+        branches["unresolved"] = fields(high_col, low_col, unresolved_abr, legacy_volatility, unresolved=True)
     if exact_threshold_mode(mode):
         # The original binary64 operation changes only four integral ranges.
         # Keep that effective epsilon in the retained state.
@@ -170,9 +196,18 @@ def smc(
         branches["retained"] = fields(high_wide, low_wide, exact_abr, high_volatility, carrier)
 
     def route(first: pl.DataType, second: pl.DataType) -> str:
+        if POLARS_2:
+            # The original offset publishes Null in a group. Positional
+            # indexing is only needed when its values need to be carried.
+            if shifted and first == second == pl.Null:
+                return "legacy"
+            if pl.Unknown in (first, second) or pl.Null in (first, second):
+                return "unresolved"
         if not (integral_dtype(first) and integral_dtype(second)):
             return "legacy"
         bound = max(map(abs, imbalance_limits(first, second))) + 1
         return "retained" if retained_average(first, second, bound, mode, vol_length) else "ordinary"
 
-    return price_field_projection((high_col, low_col), lambda types: route(*types), **branches).alias(f"SMC{_props}")
+    return price_field_projection(
+        (high_col, low_col), lambda types: route(*types), distinguish_unknown=POLARS_2 and shifted, **branches
+    ).alias(f"SMC{_props}")

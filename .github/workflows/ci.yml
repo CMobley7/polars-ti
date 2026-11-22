@@ -65,7 +65,7 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
         # "lock" reproduces uv.lock; 1.41.1 is the exact supported floor.
-        # 1.41.0 is yanked on PyPI, so it is deliberately excluded.
+        # 1.41.0 is yanked. The dependency range excludes 2.0.0 for engine failures.
         polars: ["lock", "1.41.1"]
         talib: ["on", "off"]
 

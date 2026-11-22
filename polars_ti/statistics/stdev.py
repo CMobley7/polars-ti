@@ -1,5 +1,3 @@
-import numpy as np
-
 # -*- coding: utf-8 -*-
 # =============================================================================
 # Polars STDEV Implementation
@@ -7,6 +5,7 @@ import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_standard_deviation
 from polars_ti.utils._validate import v_expr
 
@@ -44,7 +43,7 @@ def stdev(
         def compute_stdev(s: pl.Series) -> pl.Series:
             from talib import STDDEV
 
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             return pl.Series(STDDEV(arr, timeperiod=length))
 
         result = close_expr.map_batches(compute_stdev, return_dtype=pl.Float64)
@@ -54,7 +53,7 @@ def stdev(
 
         def compute_native(s: pl.Series) -> pl.Series:
             """Evaluate stable variance using centered compensated moments."""
-            values = s.to_numpy().astype(np.float64)
+            values = legacy_float_array(s)
             result = rolling_standard_deviation(values, length, ddof)
             output = pl.Series(result)
             if length <= ddof:

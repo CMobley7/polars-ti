@@ -2,13 +2,14 @@
 # =============================================================================
 # Polars SMMA Implementation
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
 from polars_ti.ma import ma
+from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._validate import v_expr
 
 
 @njit(cache=True)
@@ -47,7 +48,7 @@ def smma(
     close_expr = v_expr(close)
 
     def compute_smma(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         # Guard: indexing row length-1 of a length-n slice raises when n < length.
         if len(arr) < length:
             return pl.Series(np.full(len(arr), np.nan))

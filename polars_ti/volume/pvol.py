@@ -7,6 +7,7 @@ from functools import cache
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._polars import POLARS_21
 from polars_ti.utils._validate import v_expr
 from polars_ti.utils._volume import (
     integral_dtype,
@@ -107,6 +108,12 @@ def _widen_operand(source: pl.Expr, eligible: pl.Expr, dtype: pl.DataTypeExpr) -
 
 
 def _legacy_direction(change: pl.Expr) -> pl.Expr:
+    if POLARS_21:
+        # The in-memory optimizer can hoist a branch of the historical
+        # conditional out of a shortened expression and combine unequal masks.
+        rising = (change > 0).cast(pl.Int32).fill_null(0)
+        falling = (change < 0).cast(pl.Int32).fill_null(0)
+        return rising - falling
     return pl.when(change > 0).then(1).when(change < 0).then(-1).otherwise(0).fill_null(1)
 
 
@@ -124,6 +131,8 @@ def _align_signed_projection(product: pl.Expr, close: pl.Expr, volume: pl.Expr, 
 def _signed_projection_needs_anchor() -> bool:
     # Identify the in-memory optimizer that hoists the historical signed
     # direction over the full frame for a shortened projection.
+    if POLARS_21:
+        return False
     frame = pl.DataFrame(
         {"price": [2, 6, 1, 8, 5], "volume": [3, 1, 4, 7, 2], "selected": [True, False, True, True, False]},
         schema={"price": pl.Float32, "volume": pl.Float32, "selected": pl.Boolean},

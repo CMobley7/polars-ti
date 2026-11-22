@@ -4,21 +4,22 @@
 # =============================================================================
 from math import nan
 
-import numpy as np
 import polars as pl
 import polars.selectors as cs
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.maps import Imports
+from polars_ti.utils._polars import POLARS_2
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_talib
 from polars_ti.utils._volume import (
     MAX_ROWS,
-    cast_volume_operand,
     c_obv_levels,
-    integral_dtype,
+    cast_volume_operand,
     integer_carrier,
     integer_magnitude,
+    integral_dtype,
     output_dtype,
     supported_dtype,
     volume_types,
@@ -64,7 +65,14 @@ def obv(
 
 
 def _native_obv(
-    close: pl.Expr, volume: pl.Expr, *, exact_volume: bool = True, exact_price: bool = True, direct_cast: bool = False
+    close: pl.Expr,
+    volume: pl.Expr,
+    *,
+    exact_volume: bool = True,
+    exact_price: bool = True,
+    direct_cast: bool = False,
+    stable_cumulative_dtype: bool = False,
+    steps_only: bool = False,
 ) -> pl.Expr:
     # Starting at the first paired observation retains the native zero seed.
     started = (close.is_finite() & volume.is_finite()).fill_null(False).cum_max()
@@ -79,6 +87,7 @@ def _native_obv(
         bound = MAX_ROWS * integer_magnitude(volume_type)
         return integer_carrier(-bound, bound, volume_type, signed=True, minimum_bits=64)
 
+    original_volume = volume
     close_type = output_dtype(close, volume, close, close_carrier)
     if exact_volume:
         supported, _, integer_volume = volume_types(close, volume)
@@ -105,7 +114,20 @@ def _native_obv(
         .then(-1)
         .otherwise(0)
     )
-    return pl.when(started).then(sign * volume).cum_sum()
+    signed_volume = sign * volume
+    if steps_only:
+        return signed_volume
+    result = pl.when(started).then(signed_volume).cum_sum()
+    if not (POLARS_2 and stable_cumulative_dtype):
+        return result
+
+    def cumulative_type(_: pl.DataType, volume_type: pl.DataType, planned: pl.DataType) -> pl.DataType:
+        return pl.UInt128 if volume_type == pl.UInt128 else planned
+
+    # UInt128 cumulative sums can plan as Int64 and publish UInt128. Their
+    # streaming rolling consumers need the materialized type in the plan.
+    carrier = output_dtype(close, original_volume, result, cumulative_type)
+    return result.cast(carrier)
 
 
 def _c_obv(close: pl.Expr, volume: pl.Expr, *, exact_volume: bool = True, private: bool = False) -> pl.Expr:
@@ -134,8 +156,8 @@ def _c_obv(close: pl.Expr, volume: pl.Expr, *, exact_volume: bool = True, privat
             return pl.Series([nan if level is None else float(level) for level in levels], dtype=pl.Float64)
         if private:
             return pl.Series([None] * len(prices), dtype=pl.Int128)
-        price_values = prices.to_numpy().astype(np.float64)
-        volume_values = volumes.to_numpy().astype(np.float64)
+        price_values = legacy_float_array(prices)
+        volume_values = legacy_float_array(volumes)
         result = run_after_prefix((price_values, volume_values), lambda arrays: (TALIB_OBV(*arrays),))[0]
         return pl.Series(result)
 

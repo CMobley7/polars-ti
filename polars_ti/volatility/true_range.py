@@ -3,14 +3,14 @@
 # Polars True Range Implementation (Pure Native Polars)
 # =============================================================================
 import polars as pl
-import numpy as np
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
 from polars_ti.utils._price import (
     as_c_prices,
     c_first_row,
     c_price_result,
     integral_prices,
+    legacy_float_array,
     needs_wide_prices,
     price_difference,
     wide_price,
@@ -87,7 +87,7 @@ def true_range(
                 valid = (pl.int_range(pl.len()) > start) & high_col.is_not_null() & low_col.is_not_null()
                 exact = pl.when(valid).then(_maximum_range(high_col, low_col, close_col.shift()))
                 return c_price_result(source, exact)
-            return pl.Series(TRANGE(*(price.to_numpy().astype(np.float64) for price in (high, low, close))))
+            return pl.Series(TRANGE(*(legacy_float_array(price) for price in (high, low, close))))
 
         result = pl.struct(high_expr.alias("h"), low_expr.alias("l"), close_expr.alias("c")).map_batches(
             compute_tr, return_dtype=pl.Float64

@@ -39,6 +39,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -72,7 +73,7 @@ def trendflex(
     smooth = v_pos_int(smooth, "smooth")
 
     def _compute(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = nb_trendflex(arr, length, smooth, alpha, pi, sqrt2)
         result[:length] = np.nan
         return pl.Series(values=result, name=s.name)

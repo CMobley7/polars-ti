@@ -4,6 +4,7 @@ from numba import njit
 # -*- coding: utf-8 -*-
 
 from polars_ti.utils._rolling import binary_scale, compensated_add, rolling_extreme, rolling_sum
+from polars_ti.utils._price import legacy_float_array
 
 
 @njit(cache=True)
@@ -79,7 +80,7 @@ def sma(
         def compute_sma(s: pl.Series) -> pl.Series:
             from talib import SMA as TALIB_SMA
 
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             result = TALIB_SMA(arr, timeperiod=_length)
             return pl.Series(result)
 
@@ -88,7 +89,7 @@ def sma(
 
         def compute_native(s: pl.Series) -> pl.Series:
             """Evaluate the full window with stable means and explicit null masks."""
-            result = pl.Series(nb_sma(s.to_numpy().astype(np.float64), _length))
+            result = pl.Series(nb_sma(legacy_float_array(s), _length))
             missing = s.is_null().cast(pl.Int64).rolling_sum(_length, min_samples=_length)
             return result.set(missing.is_null() | (missing > 0), None)
 

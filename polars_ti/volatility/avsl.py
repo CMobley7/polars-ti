@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
 
@@ -125,7 +126,7 @@ def avsl(
 
     def compute_avsl_final(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        low_arr = df["_low"].to_numpy().astype(np.float64)
+        low_arr = legacy_float_array(df["_low"])
         vpc_arr = df["_vpc"].to_numpy().astype(np.float64)
         vpr_arr = df["_vpr"].to_numpy().astype(np.float64)
         vm_arr = df["_vm"].to_numpy().astype(np.float64)

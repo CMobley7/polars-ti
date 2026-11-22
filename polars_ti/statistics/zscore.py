@@ -11,6 +11,7 @@ from numba import njit
 from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import needs_scaling, rolling_extreme, rolling_moments, scaled_window_moments
 from polars_ti.utils._validate import v_expr, v_pos_int
 
@@ -173,7 +174,7 @@ def zscore(
 
     def compute_zscore(s: pl.Series) -> pl.Series:
         """Compute rolling scores with the kernel for the requested degrees."""
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         result = _sample_zscore(arr, _length, float(_std), degrees) if degrees else nb_zscore(arr, _length, _std)
         return pl.Series(result)
 

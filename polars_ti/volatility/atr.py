@@ -2,13 +2,14 @@
 # =============================================================================
 # Polars ATR Implementation (Simple Composition: pl_true_range + pl_ma)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.maps import Imports
-from polars_ti.utils._validate import v_expr
 from polars_ti.utils import v_talib
+from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._validate import v_expr
 
 
 def atr(
@@ -43,8 +44,8 @@ def atr(
     Returns:
         pl.Expr: ATR expression
     """
-    from polars_ti.volatility.true_range import true_range
     from polars_ti.ma import ma
+    from polars_ti.volatility.true_range import true_range
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
@@ -68,9 +69,9 @@ def atr(
 
             df = struct.struct.unnest()
             result = TALIB_ATR(
-                df["_high"].to_numpy().astype(np.float64),
-                df["_low"].to_numpy().astype(np.float64),
-                df["_close"].to_numpy().astype(np.float64),
+                legacy_float_array(df["_high"]),
+                legacy_float_array(df["_low"]),
+                legacy_float_array(df["_close"]),
                 timeperiod=_length,
             )
             if _offset != 0:

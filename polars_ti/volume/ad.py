@@ -3,7 +3,6 @@
 # Polars AD (Accumulation/Distribution) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._math import non_zero_range
@@ -12,6 +11,7 @@ from polars_ti.utils._price import (
     c_first_row,
     c_price_result,
     integral_prices,
+    legacy_float_array,
     money_flow_numerator,
     needs_wide_prices,
     price_difference,
@@ -87,10 +87,10 @@ def ad(
             high, low, close = (df[name] for name in ("high", "low", "close"))
             if needs_wide_prices(high, low) or needs_wide_prices(close, low) or needs_wide_prices(high, close):
                 return _ad_c_exact(df)
-            h = high.to_numpy().astype(np.float64)
-            l = low.to_numpy().astype(np.float64)
-            c = close.to_numpy().astype(np.float64)
-            v = df["volume"].to_numpy().astype(np.float64)
+            h = legacy_float_array(high)
+            l = legacy_float_array(low)
+            c = legacy_float_array(close)
+            v = legacy_float_array(df["volume"])
             result = TALIB_AD(h, l, c, v)
             return pl.Series("AD", result)
 

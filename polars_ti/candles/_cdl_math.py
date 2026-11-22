@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import first_finite_index
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 # ---------------------------------------------------------------------------
@@ -252,10 +253,10 @@ def run_pattern(
 
     def compute(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        o = df["_open"].to_numpy().astype(np.float64)
-        h = df["_high"].to_numpy().astype(np.float64)
-        lo = df["_low"].to_numpy().astype(np.float64)
-        c = df["_close"].to_numpy().astype(np.float64)
+        o = legacy_float_array(df["_open"])
+        h = legacy_float_array(df["_high"])
+        lo = legacy_float_array(df["_low"])
+        c = legacy_float_array(df["_close"])
 
         if _use_talib:
             import talib

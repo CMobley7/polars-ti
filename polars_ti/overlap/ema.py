@@ -21,7 +21,7 @@ from polars_ti.utils._gap_restart import (
     restart_requested,
     run_finite_spans,
 )
-from polars_ti.utils._price import c_period
+from polars_ti.utils._price import c_period, legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -248,19 +248,19 @@ def _restart_ema(close: pl.Expr, length: int, presma: bool, adjust: bool, use_ta
 
     def compute(batch: pl.Series) -> pl.Series:
         minimum = length if presma else 1
-        values = batch.to_numpy()
+        values = batch.to_numpy() if adjust else legacy_float_array(batch)
         if use_talib:
             from talib import EMA as TALIB_EMA
             from talib import get_unstable_period
 
             minimum = length + get_unstable_period("EMA")
-            result = run_finite_spans(values.astype(float64), minimum, lambda span: TALIB_EMA(span, timeperiod=length))
+            result = run_finite_spans(values, minimum, lambda span: TALIB_EMA(span, timeperiod=length))
         elif adjust:
             result = run_finite_spans(
                 values, minimum, lambda span: _adjusted_batch(pl.Series(span), length, presma).to_numpy()
             )
         else:
-            result = run_finite_spans(values.astype(float64), minimum, lambda span: _ema_numba(span, length, presma))
+            result = run_finite_spans(values, minimum, lambda span: _ema_numba(span, length, presma))
         return pl.Series(result)
 
     return close.map_batches(compute, return_dtype=pl.Float64, is_elementwise=False)
@@ -349,7 +349,7 @@ def ema(
         _use_talib = Imports["talib"] and v_talib(talib) and length > 1 and presma
 
         def compute_ema(s: pl.Series) -> pl.Series:
-            arr = s.to_numpy().astype(float64)
+            arr = legacy_float_array(s)
 
             if _use_talib:
                 from talib import EMA as TALIB_EMA

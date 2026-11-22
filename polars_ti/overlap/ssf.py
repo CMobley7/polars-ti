@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import copy, cos, exp, zeros_like
 from numba import njit
+from numpy import copy, cos, exp
 
 
 @njit(cache=True)
@@ -34,10 +34,10 @@ def nb_ssf_everget(x, n, pi, sqrt2):
 # Polars SSF Implementation (using existing Numba kernels)
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -77,7 +77,7 @@ def ssf(
     _sqrt2 = sqrt2
 
     def compute_ssf(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         # Call Numba kernels directly - NO Pandas!
         if _everget:
             result = run_after_prefix((arr,), lambda arrays: (nb_ssf_everget(arrays[0], _length, _pi, _sqrt2),))[0]

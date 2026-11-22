@@ -4,6 +4,7 @@ import numpy as np
 import polars as pl
 from scipy.signal import fftconvolve
 
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import FloatArray, rolling_extreme, rolling_sum
 
 
@@ -100,6 +101,6 @@ def rolling_fir(values: FloatArray, weights: FloatArray) -> FloatArray:
 def fir_series(series: pl.Series, weights: FloatArray) -> pl.Series:
     """Apply FIR weights while preserving Polars null-window semantics."""
     window = len(weights)
-    result = pl.Series(rolling_fir(series.to_numpy().astype(np.float64), weights))
+    result = pl.Series(rolling_fir(legacy_float_array(series), weights))
     missing = series.is_null().cast(pl.Int64).rolling_sum(window, min_samples=window)
     return result.set(missing.is_null() | (missing > 0), None)

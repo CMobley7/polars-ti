@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._integer_momentum import integral_source
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_ranks
 from polars_ti.utils._validate import v_expr
 
@@ -134,7 +135,7 @@ def crsi(
     def compute_streak(s: pl.Series) -> pl.Series:
         if integral_source(s):
             return _integer_streak(s.to_list())
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         return pl.Series(nb_consecutive_streak(arr))
 
     streak_expr = close_expr.map_batches(compute_streak, return_dtype=pl.Float64)
@@ -143,7 +144,7 @@ def crsi(
     def compute_pr(s: pl.Series) -> pl.Series:
         if integral_source(s):
             return pl.Series(_rank_returns(_integer_return_codes(s.to_list()), _length_rank))
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         return pl.Series(nb_percent_rank(arr, _length_rank))
 
     pr_expr = close_expr.map_batches(compute_pr, return_dtype=pl.Float64)

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 from numba import njit
-from numpy import empty, float64, full, isnan, nan, nanmax
+from numpy import float64, full, isnan, nan, nanmax
 
 
 @njit(cache=True)
@@ -97,12 +97,12 @@ def nb_halftrend(
 # =============================================================================
 # Polars HalfTrend Implementation (Composition: pl_atr + pl_sma + reuse nb_halftrend)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
-
 
 # NOTE: Reuses nb_halftrend kernel from Pandas section above (lines 10-109)
 # That kernel already takes pre-calculated ATR, MAs, and rolling max/min as inputs.
@@ -140,8 +140,8 @@ def halftrend(
     Returns:
         pl.Expr: Struct with atr_high, atr_low, ht_close, direction, arr_up, arr_down
     """
-    from polars_ti.volatility.atr import atr
     from polars_ti.overlap.sma import sma
+    from polars_ti.volatility.atr import atr
 
     high_expr = v_expr(high)
     low_expr = v_expr(low)
@@ -178,14 +178,14 @@ def halftrend(
 
     def compute_halftrend(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        np_high = df["_high"].to_numpy().astype(np.float64)
-        np_low = df["_low"].to_numpy().astype(np.float64)
-        np_close = df["_close"].to_numpy().astype(np.float64)
+        np_high = legacy_float_array(df["_high"])
+        np_low = legacy_float_array(df["_low"])
+        np_close = legacy_float_array(df["_close"])
         np_atr = df["_atr"].to_numpy().astype(np.float64)
         np_high_ma = df["_high_ma"].to_numpy().astype(np.float64)
         np_low_ma = df["_low_ma"].to_numpy().astype(np.float64)
-        np_highest = df["_highest"].to_numpy().astype(np.float64)
-        np_lowest = df["_lowest"].to_numpy().astype(np.float64)
+        np_highest = legacy_float_array(df["_highest"])
+        np_lowest = legacy_float_array(df["_lowest"])
 
         # Reuse nb_halftrend kernel from Pandas section!
         results = nb_halftrend(

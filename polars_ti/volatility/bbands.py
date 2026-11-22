@@ -5,9 +5,12 @@
 import numpy as np
 import polars as pl
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
 from polars_ti.maps import Imports
 from polars_ti.utils import v_talib
+from polars_ti.utils._polars import POLARS_2
+from polars_ti.utils._price_schema import price_field_projection
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -90,7 +93,7 @@ def bbands(
         def compute_bbands_talib(s: pl.Series) -> pl.Series:
             from talib import BBANDS
 
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             upper, mid, lower = BBANDS(arr, length, std, std, ma_type)
 
             # Bandwidth and percent
@@ -153,6 +156,24 @@ def bbands(
             close_expr = close_expr.cast(pl.Float64)
             mid = ma(mode, close_expr, length=length, talib=False)
         std_dev = close_expr.rolling_std(window_size=length, min_samples=length, ddof=ddof)
+        if POLARS_2:
+            # Streaming can restart its variance accumulator at a partition
+            # boundary. Share the eager rolling order across collection engines.
+            def rolling_deviation(prices: pl.Series) -> pl.Series:
+                return prices.rolling_std(window_size=length, min_samples=length, ddof=ddof)
+
+            stabilized = close_expr.map_batches(rolling_deviation, return_dtype=pl.dtype_of(std_dev))
+            if mode == "sma":
+                # Unknown cannot instantiate a batch return dtype. The original
+                # expression also preserves Null's engine-specific materialization.
+                std_dev = price_field_projection(
+                    (close_expr,),
+                    lambda types: "original" if types[0] in (pl.Null, pl.Unknown) else "stabilized",
+                    original=std_dev,
+                    stabilized=stabilized,
+                )
+            else:
+                std_dev = stabilized
 
         deviations = pl.lit(std) * std_dev
         lower = mid - deviations

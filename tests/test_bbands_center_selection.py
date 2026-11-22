@@ -2,6 +2,7 @@
 
 import math
 from fractions import Fraction
+from random import Random
 from statistics import pstdev, stdev
 
 import numpy as np
@@ -411,3 +412,70 @@ def test_existing_squeeze_keeps_SMA_bollinger_center(asint: bool, lazybear: bool
     for outer, expected in zip(result, [(0, 0, 1), (1, 0, 0, 0, 0)], strict=True):
         assert outer.struct.unnest().row(3)[1:] == tuple(converter(value) for value in expected)
         assert all(field.dtype == (pl.Int64 if asint else pl.Boolean) for field in _values(outer)[1:])
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64, pl.Int64])
+@pytest.mark.parametrize("ddof", [0, 1])
+def test_default_bbands_preserves_native_eager_width_across_engines(dtype: pl.DataType, ddof: int) -> None:
+    values = [row + 1 + row % 3 for row in range(64)]
+    frame = pl.DataFrame({"close": pl.Series(values, dtype=dtype)})
+    options = {"length": 5, "ddof": ddof, "talib": False}
+    expr = ti.bbands("close", **options)
+    price = pl.col("close")
+    middle = ti.sma(price, length=5)
+    deviation = 2.0 * price.rolling_std(window_size=5, min_samples=5, ddof=ddof)
+    lower, upper = middle - deviation, middle + deviation
+    spread = upper - lower
+    control = frame.select(
+        lower.alias("lower"),
+        middle.alias("middle"),
+        upper.alias("upper"),
+        (100.0 * spread / middle).alias("bandwidth"),
+        ((price - lower) / spread).alias("percent"),
+    )
+    eager = frame.select(expr)
+    for actual, expected in zip(eager.to_series().struct.unnest(), control, strict=True):
+        assert actual.dtype == expected.dtype
+        assert actual.equals(expected, check_names=False)
+    query = frame.lazy().select(expr)
+    assert query.collect_schema() == eager.schema
+    for engine in ("in-memory", "auto", "streaming"):
+        assert query.collect(engine=engine).equals(eager)
+
+
+def test_default_bbands_keeps_finite_percent_on_cancellation_window() -> None:
+    rng = Random(3)
+    prices = [1.0 + rng.randrange(-10, 11) * math.ulp(1.0) for _ in range(64)]
+    frame = pl.DataFrame({"close": prices})
+    expression = ti.bbands("close", length=3, talib=False)
+    assert pstdev(prices[39:42]) > 0.0
+    eager = frame.select(expression).to_series()
+    assert math.isfinite(eager.struct.field("BBP_3_2.0")[41])
+    for engine in ("in-memory", "auto", "streaming"):
+        assert frame.lazy().select(expression).collect(engine=engine).to_series().equals(eager)
+
+
+@pytest.mark.parametrize("layout", ["null", "empty-null", "computed-null", "unknown"])
+def test_native_sma_bbands_retains_nullable_and_unresolved_inputs(layout: str) -> None:
+    size = 0 if layout == "empty-null" else 6
+    if layout == "unknown":
+        prices = [10, 8, 9, 15, 12, 16]
+        source = pl.DataFrame({"close": pl.Series(prices, dtype=pl.Int16), "excluded": [b"x"] * size}).lazy()
+        adjusted = pl.when(pl.lit(False)).then(pl.col("excluded") * 1).otherwise(pl.col("close"))
+        source = source.with_columns(adjusted=adjusted)
+        assert source.collect_schema()["adjusted"] == pl.Unknown
+        price = pl.col("adjusted")
+        reference_frame = source.select(pl.col("close").alias("price"))
+    else:
+        source = pl.Series("close", [None] * size, dtype=pl.Null).to_frame().lazy()
+        price = pl.col("close") / 2.0 if layout == "computed-null" else pl.col("close")
+        reference_frame = pl.Series("price", [None] * size, dtype=pl.Float64).to_frame().lazy()
+    options = {"talib": False} if Imports["talib"] else {}
+    query = source.select(ti.bbands(price, length=2, **options))
+    assert query.collect_schema().names() == ["BBANDS_2_2.0"]
+    expected = reference_frame.select(ti.bbands("price", length=2, **options)).collect(engine="in-memory")
+    engines = ("in-memory",) if layout in ("unknown", "computed-null") else ("in-memory", "auto", "streaming")
+    for engine in engines:
+        actual = query.collect(engine=engine)
+        assert actual.height == size
+        assert actual.equals(expected)

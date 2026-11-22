@@ -62,17 +62,19 @@ def volume_projection(
     needs_correction: Callable[[pl.DataType, pl.DataType], bool],
     *,
     retain_historical_dtype: Callable[[pl.DataType, pl.DataType], bool] | None = None,
+    retained_projection: pl.Expr | None = None,
     scalar_markers: bool = False,
 ) -> Callable[[pl.Expr, pl.Expr], pl.Expr]:
     """Project only the expression for the original declaration's route."""
-    if close.meta.is_column() and volume.meta.is_column():
+    columns = close.meta.is_column() and volume.meta.is_column()
+    if columns and retained_projection is None:
         return lambda corrected, _historical: corrected
 
     def projection_dtype(price_type: pl.DataType, volume_type: pl.DataType, _: pl.DataType) -> pl.DataType:
-        if needs_correction(price_type, volume_type):
-            field = "corrected"
-        elif retain_historical_dtype is not None and retain_historical_dtype(price_type, volume_type):
+        if retain_historical_dtype is not None and retain_historical_dtype(price_type, volume_type):
             field = "grouped_dtype"
+        elif columns or needs_correction(price_type, volume_type):
+            field = "corrected"
         else:
             field = "historical"
         return pl.Struct({field: pl.Int64})
@@ -89,13 +91,14 @@ def volume_projection(
         # The struct selector expands to one expression in the selected route
         # and none in the other before any data-dependent work.
         projections = [
-            preserve_projection_shape(corrected).shift(shift_marker("^corrected$")),
+            (corrected if columns else preserve_projection_shape(corrected)).shift(shift_marker("^corrected$")),
             historical.shift(shift_marker("^historical$")),
         ]
         if retain_historical_dtype is not None:
             # A shift can enforce the planned dtype before Polars resolves
             # the original materialized dtype of an excluded group.
-            projections.append(pl.when(markers.field("^grouped_dtype$") == 0).then(historical))
+            retained = historical if retained_projection is None else retained_projection
+            projections.append(pl.when(markers.field("^grouped_dtype$") == 0).then(retained))
         return pl.coalesce(projections)
 
     return select

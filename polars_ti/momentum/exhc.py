@@ -1,16 +1,11 @@
 # -*- coding: utf-8 -*-
+from numba import njit
 from numpy import (
     clip,
     cumsum,
-    float64,
-    int64,
-    isnan,
     nan,
-    nan_to_num,
     where,
-    zeros_like,
 )
-from numba import njit
 
 from polars_ti.utils import nb_ffill, nb_idiff
 
@@ -45,10 +40,10 @@ def nb_exhc(x, n, cap, lb, ub, show_all):
 # Polars EXHC (Exhaustion Count) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -83,7 +78,7 @@ def exhc(
     _show_all = show_all
 
     def compute_exhc(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         dn, up = nb_exhc(arr, _length, _cap, 6, 9, _show_all)
         # Return as struct
         return pl.Series([{"dn": d, "up": u} for d, u in zip(dn, up)])

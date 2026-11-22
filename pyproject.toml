@@ -33,11 +33,10 @@ keywords = [
 ]
 
 dependencies = [
-    "numba==0.67.0",
-    "numpy==2.5.3",
-    # Test the oldest non-yanked 1.41 release and the exact version in uv.lock.
-    # Keep 1.x compatible installs possible without claiming support for 2.x.
-    "polars>=1.41.1,<2",
+    "numba==0.68.1",
+    "numpy==2.5.5",
+    # CI covers the oldest non-yanked 1.41 release and the locked 2.x release.
+    "polars>=1.41.1,!=2.0.0,<3",
     # FIR convolution and the shared regression utility import SciPy directly;
     # native-only installations need it even when TA-Lib is absent.
     "scipy==1.18.1",
@@ -50,6 +49,7 @@ dependencies = [
 
 [project.optional-dependencies]
 talib = [
+    # Newer wrappers change existing value, gap and validation behavior.
     "TA-Lib==0.8.0",
 ]
 full = [
@@ -66,7 +66,7 @@ full = [
 ]
 test = [
     "polars-ti[talib]",
-    "pandas~=2.3.3",
+    "pandas>=3.0.3,<4",
     "yfinance~=1.0",
     "pytest~=9.0.2",
 ]

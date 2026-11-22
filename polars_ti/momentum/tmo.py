@@ -8,6 +8,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_ranks
 from polars_ti.utils._validate import v_expr
 
@@ -145,8 +146,8 @@ def tmo(
     _use_talib = Imports["talib"] and v_talib(talib)
 
     def compute_tmo(s: pl.Series) -> pl.Series:
-        open_arr = s.struct.field("open").to_numpy().astype(np.float64)
-        close_arr = s.struct.field("close").to_numpy().astype(np.float64)
+        open_arr = legacy_float_array(s.struct.field("open"))
+        close_arr = legacy_float_array(s.struct.field("close"))
 
         main, smooth, mom_main, mom_smooth = _tmo_core(
             open_arr,

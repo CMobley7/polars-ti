@@ -77,7 +77,7 @@ indicators were integrated from community forks with attribution — see
 [Differences §6](docs/differences-from-pandas-ta.md#6-new-indicators--credits).
 See [LICENSE](LICENSE).
 
-Python **3.12, 3.13 and 3.14** and Polars **>=1.41.1,<2** are supported.
+Python **3.12, 3.13 and 3.14** and Polars **>=1.41.1,!=2.0.0,<3** are supported.
 `.python-version` selects **3.14.7** for development; `uv.lock` reproduces the
-exact development dependencies, including Polars **1.44.2**. See the
+exact development dependencies, including Polars **2.1.0**. See the
 [compatibility policy](docs/compatibility.md) for the tested matrix and rationale.

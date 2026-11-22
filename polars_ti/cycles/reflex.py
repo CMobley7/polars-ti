@@ -41,6 +41,7 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -83,7 +84,7 @@ def reflex(
     _pi, _sqrt2, _offset = pi, sqrt2, offset
 
     def compute_reflex(s: pl.Series) -> pl.Series:
-        np_close = s.to_numpy().astype(np.float64)
+        np_close = legacy_float_array(s)
         result = np_reflex(np_close, _length, _smooth, _alpha, _pi, _sqrt2)
         result[:_length] = np.nan
         if _offset != 0:

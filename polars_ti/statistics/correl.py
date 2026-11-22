@@ -3,9 +3,9 @@
 # Polars CORREL (Pearson Correlation Coefficient) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -51,8 +51,8 @@ def correl(
 
         def compute_correl(s: pl.Series) -> pl.Series:
             df = s.struct.unnest()
-            c = df["_c"].to_numpy().astype(np.float64)
-            b = df["_b"].to_numpy().astype(np.float64)
+            c = legacy_float_array(df["_c"])
+            b = legacy_float_array(df["_b"])
             from talib import CORREL as TALIB_CORREL
 
             return pl.Series(TALIB_CORREL(c, b, timeperiod=_length))

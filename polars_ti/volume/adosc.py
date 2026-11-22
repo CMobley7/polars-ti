@@ -3,9 +3,9 @@
 # Polars ADOSC (Accumulation/Distribution Oscillator) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -57,10 +57,10 @@ def adosc(
         def compute_adosc(df: pl.DataFrame) -> pl.Series:
             from talib import ADOSC as TALIB_ADOSC
 
-            h = df["high"].to_numpy().astype(np.float64)
-            l = df["low"].to_numpy().astype(np.float64)
-            c = df["close"].to_numpy().astype(np.float64)
-            v = df["volume"].to_numpy().astype(np.float64)
+            h = legacy_float_array(df["high"])
+            l = legacy_float_array(df["low"])
+            c = legacy_float_array(df["close"])
+            v = legacy_float_array(df["volume"])
             result = TALIB_ADOSC(h, l, c, v, fastperiod=_fast, slowperiod=_slow)
             return pl.Series(f"ADOSC_{_fast}_{_slow}", result)
 
@@ -75,8 +75,8 @@ def adosc(
     else:
         # Compose using pl_ad and pl_ma for code reuse
         # Forward talib param for consistent behavior
-        from polars_ti.volume.ad import ad
         from polars_ti.ma import ma
+        from polars_ti.volume.ad import ad
 
         # Build AD expression (without offset) - use talib if available for AD
         ad_expr = ad(high_expr, low_expr, close_expr, volume_expr, talib=talib, offset=0)

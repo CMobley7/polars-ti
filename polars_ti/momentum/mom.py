@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from numba import njit
+
 from polars_ti.utils._numba import nb_idiff
 
 
@@ -12,11 +13,10 @@ def nb_mom(x, n):
 # Polars MOM (Momentum) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
-from polars_ti.utils._price import c_period, c_price_result, needs_wide_prices, price_difference
+from polars_ti.utils._price import c_period, c_price_result, legacy_float_array, needs_wide_prices, price_difference
 from polars_ti.utils._validate import v_expr
 
 
@@ -60,7 +60,7 @@ def mom(
                 effective = c_period(_length, TALIB_MOM, 1)
                 source = pl.col("price")
                 return c_price_result(s.alias("price").to_frame(), price_difference(source, source.shift(effective)))
-            arr = s.to_numpy().astype(np.float64)
+            arr = legacy_float_array(s)
             result = TALIB_MOM(arr, timeperiod=_length)
             return pl.Series(result)
 

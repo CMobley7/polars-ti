@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import empty, float64, zeros_like
 from numba import njit
+from numpy import float64, zeros_like
 
 
 @njit(cache=True)
@@ -23,11 +23,10 @@ def nb_pvi(np_close, np_volume, initial):
 # Polars PVI (Positive Volume Index) Implementation
 # =============================================================================
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
-
 
 # Reuse existing Numba kernel nb_pvi from above
 
@@ -71,8 +70,8 @@ def pvi(
     _props = f"{_mode}_{length}"
 
     def compute_pvi(df: pl.DataFrame) -> pl.Series:
-        c = df["close"].to_numpy().astype(np.float64)
-        v = df["volume"].to_numpy().astype(np.float64)
+        c = legacy_float_array(df["close"])
+        v = legacy_float_array(df["volume"])
         result = nb_pvi(c, v, _initial)
         return pl.Series("PVI", result)
 

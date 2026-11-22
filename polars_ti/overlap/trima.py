@@ -8,6 +8,7 @@ import polars as pl
 import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 from polars_ti.overlap.sma import nb_sma
 
@@ -53,7 +54,7 @@ def trima(
     _second_window = floor(length / 2) + 1
 
     def compute_trima(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
 
         if _use_talib:
             from talib import TRIMA as TALIB_TRIMA

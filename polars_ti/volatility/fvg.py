@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import float64, full, nan
 from numba import njit
+from numpy import float64, full, nan
 
 from polars_ti._typing import Array
 
@@ -46,10 +46,11 @@ def nb_fvg(
 # =============================================================================
 # Polars FVG Implementation (Numba @njit via map_batches)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
-from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -98,10 +99,10 @@ def fvg(
 
     def compute_fvg(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        np_open = df["_open"].to_numpy().astype(np.float64)
-        np_high = df["_high"].to_numpy().astype(np.float64)
-        np_low = df["_low"].to_numpy().astype(np.float64)
-        np_close = df["_close"].to_numpy().astype(np.float64)
+        np_open = legacy_float_array(df["_open"])
+        np_high = legacy_float_array(df["_high"])
+        np_low = legacy_float_array(df["_low"])
+        np_close = legacy_float_array(df["_close"])
 
         fvg_high, fvg_low, fvg_type = nb_fvg(np_open, np_high, np_low, np_close, _min_gap)
 

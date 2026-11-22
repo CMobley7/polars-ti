@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-from numpy import float64, zeros_like
 from numba import njit
+from numpy import float64, zeros_like
 
 
 @njit(cache=True)
@@ -32,10 +32,10 @@ def nb_linear_decay(x, n):
 # =============================================================================
 # Polars Decay Implementation (uses existing Numba kernels)
 # =============================================================================
-import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -64,7 +64,7 @@ def decay(
     is_exp = _mode_str in ("exp", "exponential")
 
     def _compute_decay(s: pl.Series) -> pl.Series:
-        arr = s.to_numpy().astype(np.float64)
+        arr = legacy_float_array(s)
         if is_exp:
             result = nb_exponential_decay(arr, length)
         else:

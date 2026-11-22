@@ -117,10 +117,11 @@ def pivot_woodie(open_, high, low):
 # =============================================================================
 # Polars PIVOTS Implementation (Pure Polars + Numba)
 # =============================================================================
-import polars as pl
 import numpy as np
+import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -169,10 +170,10 @@ def pivots(
 
     def compute_pivots(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
-        np_open = df["_open"].to_numpy().astype(np.float64)
-        np_high = df["_high"].to_numpy().astype(np.float64)
-        np_low = df["_low"].to_numpy().astype(np.float64)
-        np_close = df["_close"].to_numpy().astype(np.float64)
+        np_open = legacy_float_array(df["_open"])
+        np_high = legacy_float_array(df["_high"])
+        np_low = legacy_float_array(df["_low"])
+        np_close = legacy_float_array(df["_close"])
 
         n = len(np_close)
         nan_array = np.full(n, np.nan)

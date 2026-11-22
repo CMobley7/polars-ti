@@ -3,12 +3,13 @@
 # Polars ADX Implementation (Numba kernel)
 # =============================================================================
 import numpy as np
-from numba import njit
 import polars as pl
+from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._validate import v_expr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._validate import v_expr
 
 
 @njit(cache=True)
@@ -160,9 +161,9 @@ def adx(
 
     def _compute(s: pl.Series) -> pl.Series:
         data = s.struct.unnest()
-        h = data["_h"].to_numpy().astype(np.float64)
-        l_ = data["_l"].to_numpy().astype(np.float64)
-        c = data["_c"].to_numpy().astype(np.float64)
+        h = legacy_float_array(data["_h"])
+        l_ = legacy_float_array(data["_l"])
+        c = legacy_float_array(data["_c"])
 
         if Imports["talib"] and v_talib(talib) and length > 1 and _lensig == length:
             from talib import ADX, MINUS_DM, PLUS_DM

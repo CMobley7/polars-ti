@@ -35,10 +35,10 @@ def vhf(
 
     hcp = close_expr.rolling_max(window_size=length)
     lcp = close_expr.rolling_min(window_size=length)
-    diff_abs = close_expr.diff(drift).abs()
+    eligible = integral_prices(close_expr)
+    diff_abs = pl.when(~eligible).then(close_expr).diff(drift).abs()
     diff_sum = diff_abs.rolling_sum(window_size=length)
 
-    eligible = integral_prices(close_expr)
     span = (movement_integer(hcp, eligible) - movement_integer(lcp, eligible)).abs()
     path = movement_integer(close_expr, eligible).diff(drift).abs().rolling_sum(window_size=length)
     vhf_expr = movement_result(eligible, span / path, (hcp - lcp).abs() / diff_sum)

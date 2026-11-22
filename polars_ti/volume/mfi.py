@@ -9,6 +9,7 @@ from numba import njit
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
 
@@ -85,10 +86,10 @@ def mfi(
         def compute_mfi(df: pl.DataFrame) -> pl.Series:
             from talib import MFI as TALIB_MFI
 
-            h = df["high"].to_numpy().astype(np.float64)
-            l = df["low"].to_numpy().astype(np.float64)
-            c = df["close"].to_numpy().astype(np.float64)
-            v = df["volume"].to_numpy().astype(np.float64)
+            h = legacy_float_array(df["high"])
+            l = legacy_float_array(df["low"])
+            c = legacy_float_array(df["close"])
+            v = legacy_float_array(df["volume"])
             result = run_after_prefix((h, l, c, v), lambda arrays: (TALIB_MFI(*arrays, timeperiod=_length),))[0]
             return pl.Series(f"MFI_{_length}", result)
 
@@ -103,10 +104,10 @@ def mfi(
     else:
 
         def compute_mfi_numba(df: pl.DataFrame) -> pl.Series:
-            h = df["high"].to_numpy().astype(np.float64)
-            l = df["low"].to_numpy().astype(np.float64)
-            c = df["close"].to_numpy().astype(np.float64)
-            v = df["volume"].to_numpy().astype(np.float64)
+            h = legacy_float_array(df["high"])
+            l = legacy_float_array(df["low"])
+            c = legacy_float_array(df["close"])
+            v = legacy_float_array(df["volume"])
             result = run_after_prefix((h, l, c, v), lambda arrays: (_nb_mfi(*arrays, _length),))[0]
             return pl.Series(f"MFI_{_length}", result)
 
