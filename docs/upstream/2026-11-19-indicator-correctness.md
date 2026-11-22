@@ -435,9 +435,9 @@ ready-window values for publication and comparisons. EMA retains a bounded
 state and checks the sign before grading a strict threshold. It reuses the
 certified sign across constant runs and can replay a finite prefix for a
 crafted near-tie. Native and C startup, gaps and availability still follow
-the selected average. DEMA, FWMA, HMA, LINREG, PWMA, RMA, SINWMA, SSF, T3,
-TEMA and VIDYA use corrected observations at their existing real boundary.
-Sub-ULP threshold distinctions on these eleven optional modes remain open.
+the selected average. DEMA, FWMA, HMA, PWMA, RMA, SINWMA, SSF, T3, TEMA
+and VIDYA use corrected observations at their existing real boundary.
+Sub-ULP threshold distinctions on these ten optional modes remain open.
 Each retained MA computes its state once per aligned input, then uses it
 for both the real publication and any strict flags. Polars declarations
 that remain unresolved until data collection use the historical expression.
@@ -542,3 +542,21 @@ padding after the calculation. pandas-ta-classic uses absolute row positions
 with pandas EWM, masks missing outputs, and allows missing values inside its
 first SMA seed. Its gap-free weighting agrees with the local formula.
 [Pinned classic EMA source](https://github.com/xgboosted/pandas-ta-classic/blob/ee71ae7b044d54ef0e628d82192dfd3c00e4ccc3/pandas_ta_classic/overlap/ema.py)
+
+
+### November 22, 2026 — Wide integer LINREG thresholds
+
+For THERMO long and short and SMC high volatility, an exact scalar ratio
+compares the final integer observation against the least-squares endpoint.
+This applies to complete windows of length at least two when high and low
+are declared 8–64-bit integers and at least one is Int64 or UInt64. The
+selected native or TA-Lib average still determines availability. THERMO
+publishes that average with its original Float64 values and missing masks.
+SMC incorporates the four integer ranges that retain its binary64 epsilon.
+
+For example, with length 3 and factor 1, the last observation in
+`[2**62, 2**62, 2**62 + 1]` exceeds the fitted endpoint by `1/6`. SMC
+high volatility and THERMO short report true even though the genuine
+average rounds to the same Float64 value as the observation. A falling
+pulse yields the corresponding THERMO long signal. Expression-valued SMC
+factors and narrow-price LINREG still compare with the real average.

@@ -11,7 +11,12 @@ from polars_ti.utils._polars import POLARS_2, POLARS_21
 from polars_ti.utils._price import integral_prices, wide_price
 from polars_ti.utils._price_schema import price_field_projection, shift_materialized_price
 from polars_ti.utils._threshold_ma import (
+    Factor,
     exact_threshold_mode,
+    linreg_literal_needs_original,
+    linreg_options,
+    linreg_signs,
+    linreg_wide_pair,
     price_limits,
     price_threshold_average,
     publish_price_threshold,
@@ -74,6 +79,7 @@ def thermo(
 
     length = v_pos_int(length, "length")
     mode = threshold_mode(mamode)
+    observed_asint = False
 
     def choose_magnitude(high_change: pl.Expr, low_change: pl.Expr) -> pl.Expr:
         return pl.when(high_change < low_change).then(low_change).otherwise(high_change)
@@ -85,33 +91,39 @@ def thermo(
         *,
         unresolved: bool = False,
         null_prices: bool = False,
+        as_int: bool | None = None,
+        shifted_raw: pl.Expr | None = None,
     ) -> pl.Expr:
+        nonlocal observed_asint
         long_threshold, short_threshold = average * pl.lit(long), average * pl.lit(short)
         # Polars orders NaN above finite values. It is an unavailable threshold.
-        compare = raw if precise is None else raw.cast(pl.Float64)
+        compare = raw if precise is None or mode == "linreg" else raw.cast(pl.Float64)
         long_flag = (compare < long_threshold) & long_threshold.is_not_nan() & long_threshold.is_not_null()
         short_flag = (compare > short_threshold) & short_threshold.is_not_nan() & short_threshold.is_not_null()
         if precise is not None:
             long_flag = pl.coalesce(precise.struct.field("sign_0") < 0, long_flag)
             short_flag = pl.coalesce(precise.struct.field("sign_1") > 0, short_flag)
-        if asint:
+        if as_int is None:
+            as_int = observed_asint = bool(asint)
+        if as_int:
             long_flag, short_flag = long_flag.cast(pl.Int64), short_flag.cast(pl.Int64)
         terms = (raw, average, long_flag, short_flag)
         if shifted:
             # The average and flags plan concrete types even when the raw
             # magnitude's physical dtype is resolved only during execution.
-            if unresolved:
-                shifted_raw = shift_materialized_price(raw, offset)
-            elif null_prices:
-                # A computed Null can publish Float64 under streaming. Keep
-                # the input extent and give the offset a physical Null Series.
-                shifted_raw = raw.map_batches(
-                    lambda term: pl.repeat(None, len(term), dtype=pl.Null, eager=True),
-                    return_dtype=pl.Null,
-                    is_elementwise=True,
-                ).shift(offset)
-            else:
-                shifted_raw = raw.shift(offset)
+            if shifted_raw is None:
+                if unresolved:
+                    shifted_raw = shift_materialized_price(raw, offset)
+                elif null_prices:
+                    # A computed Null can publish Float64 under streaming. Keep
+                    # the input extent and give the offset a physical Null Series.
+                    shifted_raw = raw.map_batches(
+                        lambda term: pl.repeat(None, len(term), dtype=pl.Null, eager=True),
+                        return_dtype=pl.Null,
+                        is_elementwise=True,
+                    ).shift(offset)
+                else:
+                    shifted_raw = raw.shift(offset)
             terms = (
                 shifted_raw,
                 average.shift(offset),
@@ -143,7 +155,10 @@ def thermo(
     high_move = pl.when(integral_prices(high_expr)).then(high_exact).otherwise(high_change.cast(carrier, strict=False))
     low_move = pl.when(integral_prices(low_expr)).then(low_exact).otherwise(low_change.cast(carrier, strict=False))
     raw = choose_magnitude(high_move, low_move)
-    ordinary = fields(raw, ma(mode, raw, length, talib=talib))
+    ordinary_avg = ma(mode, raw, length, talib=talib)
+    ordinary = fields(raw, ordinary_avg)
+    # Alternate LINREG projections reuse the ordinary representation decision.
+    ordinary_asint = observed_asint
 
     def route(first: pl.DataType, second: pl.DataType) -> str:
         if pl.Unknown in (first, second):
@@ -152,6 +167,8 @@ def thermo(
         if POLARS_2 and shifted and first == second == pl.Null:
             return "null_offset"
         integers = integral_dtype(first) and integral_dtype(second)
+        if linreg and linreg_wide_pair(first, second):
+            return "linreg"
         if integers and retained_average(first, second, _magnitude_bound(first, second), mode, length):
             return "retained"
         real_pair = (
@@ -189,6 +206,53 @@ def thermo(
             (unresolved_lag(low_expr) - low_expr).abs(),
         )
         branches["unresolved"] = fields(unresolved_raw, ma(mode, unresolved_raw, length, talib=talib), unresolved=True)
+    ratios: tuple[Factor | None, ...] = ()
+    if mode == "linreg" and length >= 2 and not any(map(linreg_literal_needs_original, (long, short))):
+        ratios = (linreg_options(long, polars_literal=True), linreg_options(short, polars_literal=True))
+    linreg = any(ratio is not None for ratio in ratios)
+    if linreg:
+        signs = linreg_signs(raw, length, ratios)
+        if None in ratios:
+            # The original struct must be evaluated by the outer query. In
+            # particular, projections still validate both caller literals.
+            def mixed_fields(original: pl.Expr, signs: pl.Expr) -> pl.Expr:
+                average = original.struct.field("thermo_ma")
+                signals = []
+                for index, name in enumerate(("thermo_long", "thermo_short")):
+                    flag = original.struct.field(name)
+                    if ratios[index] is not None:
+                        sign = signs.struct.field(f"sign_{index}")
+                        exact = sign < 0 if index == 0 else sign > 0
+                        if shifted:
+                            exact = exact.shift(offset)
+                        exact = pl.when(average.is_finite()).then(exact).otherwise(None)
+                        if ordinary_asint:
+                            exact = exact.cast(pl.Int64)
+                        flag = pl.coalesce(exact, flag)
+                    signals.append(flag.alias(name))
+                return pl.struct(original.struct.field("thermo"), average, *signals)
+
+            branches["linreg"] = publish_price_threshold(ordinary, signs, mixed_fields, dtype=pl.dtype_of(ordinary))
+        else:
+            state = pl.struct(ordinary_avg.alias("mean"), signs.alias("signs"))
+
+            def flag_fields(value: pl.Expr, bundle: pl.Expr) -> pl.Expr:
+                published = bundle.struct.field("mean")
+                ready = pl.when(published.is_finite()).then(bundle.struct.field("signs")).otherwise(None)
+                if shifted:
+                    return fields(
+                        value.struct.field("raw"),
+                        published,
+                        ready,
+                        as_int=ordinary_asint,
+                        shifted_raw=value.struct.field("shifted"),
+                    )
+                return fields(value, published, ready, as_int=ordinary_asint)
+
+            # Validate the raw offset in the caller's engine before the average
+            # is evaluated. The callback publishes the already shifted raw field.
+            observed = pl.struct(raw.shift(offset).alias("shifted"), raw.alias("raw")) if shifted else raw
+            branches["linreg"] = publish_price_threshold(observed, state, flag_fields, dtype=pl.dtype_of(ordinary))
     if exact_threshold_mode(mode):
         precise = price_threshold_average(raw, mode, length, talib, (long, short))
         branches["retained"] = publish_price_threshold(

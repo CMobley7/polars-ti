@@ -13,6 +13,10 @@ from polars_ti.utils._price import wide_price
 from polars_ti.utils._price_schema import price_field_projection, shift_materialized_price
 from polars_ti.utils._threshold_ma import (
     exact_threshold_mode,
+    linreg_options,
+    linreg_period,
+    linreg_signs,
+    linreg_wide_pair,
     price_limits,
     price_threshold_average,
     publish_price_threshold,
@@ -96,6 +100,7 @@ def smc(
     body = body_high - body_low + eps
 
     mode = threshold_mode(mamode)
+    observed_asint = False
 
     def imbalance_limits(first: pl.DataType, second: pl.DataType) -> tuple[int, int]:
         high_min, high_max = price_limits(first)
@@ -114,7 +119,10 @@ def smc(
         carrier: pl.DataTypeExpr | None = None,
         *,
         unresolved: bool = False,
+        as_int: bool | None = None,
     ) -> pl.Expr:
+        nonlocal observed_asint
+
         def imbalance(change: pl.Expr) -> tuple[pl.Expr, pl.Expr, pl.Expr]:
             if carrier is None:
                 percent = 100.0 * change / abr
@@ -130,7 +138,9 @@ def smc(
         low_lag = shift_materialized_price(low_price, 2) if unresolved else low_price.shift(2)
         bottom_flag, bottom, bottom_pct = imbalance(low_price - high_lag)
         top_flag, top, top_pct = imbalance(low_lag - high_price)
-        if asint:
+        if as_int is None:
+            as_int = observed_asint = bool(asint)
+        if as_int:
             high_volatility = high_volatility.cast(pl.Int64)
             bottom_flag, top_flag = bottom_flag.cast(pl.Int64), top_flag.cast(pl.Int64)
         terms = (high_volatility, bottom_flag, bottom, bottom_pct, top_flag, top, top_pct)
@@ -169,6 +179,8 @@ def smc(
     ordinary_period = int(vol_length) if mode == "ema" else vol_length
     ordinary_avg = ma(mode, real_range, ordinary_period, talib=talib)
     ordinary = fields(high_wide, low_wide, exact_abr, real_range > (vol_ratio * ordinary_avg), carrier)
+    # Alternate LINREG projections reuse the ordinary representation decision.
+    ordinary_asint = observed_asint
 
     branches = {"legacy": legacy, "ordinary": ordinary}
     if POLARS_2:
@@ -176,6 +188,22 @@ def smc(
         # observed range can be evaluated in the original physical type.
         unresolved_abr = pl.map_batches([high_col, low_col], batch_abr, return_dtype=pl.Float64)
         branches["unresolved"] = fields(high_col, low_col, unresolved_abr, legacy_volatility, unresolved=True)
+    linreg = False
+    if mode == "linreg" and linreg_period(vol_length):
+        ratio = linreg_options(vol_ratio)
+        linreg = ratio is not None
+        if ratio is not None:
+            signs = linreg_signs(price_range, vol_length, (ratio,), effective_epsilon=True)
+            state = pl.struct(ordinary_avg.alias("mean"), signs.alias("signs"))
+
+            def flag(value: pl.Expr, bundle: pl.Expr) -> pl.Expr:
+                published = bundle.struct.field("mean")
+                sign = bundle.struct.field("signs").struct.field("sign_0")
+                certified = pl.when(published.is_finite()).then(sign > 0)
+                return pl.coalesce(certified, value > (vol_ratio * published))
+
+            hv = publish_price_threshold(real_range, state, flag)
+            branches["linreg"] = fields(high_wide, low_wide, exact_abr, hv, carrier, as_int=ordinary_asint)
     if exact_threshold_mode(mode):
         # The original binary64 operation changes only four integral ranges.
         # Keep that effective epsilon in the retained state.
@@ -205,6 +233,8 @@ def smc(
                 return "unresolved"
         if not (integral_dtype(first) and integral_dtype(second)):
             return "legacy"
+        if linreg and linreg_wide_pair(first, second):
+            return "linreg"
         bound = max(map(abs, imbalance_limits(first, second))) + 1
         return "retained" if retained_average(first, second, bound, mode, vol_length) else "ordinary"
 
