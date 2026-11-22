@@ -368,6 +368,40 @@ integer side, and both fields use Float64 on the promoted side. Native OBV
 and its extrema use Int128 on both Study frames. Actual C OBV and its
 extrema use Float64 on both.
 
+### Native AOBV RMA price direction
+
+Native AOBV with `mamode="rma"` uses a signed Int128 difference for its
+private direction stream when the original closes and volumes are supported
+integers. The difference preserves the order of adjacent 8–64-bit closes.
+With Int64 closes `[-2**63, 0, 0, 0]` and volumes `[0, 1, 1, 1]`, the native
+levels are `[0, 1, 1, 1]`. With periods 2 and 3 and a run length of 2, both
+averages follow their positive first-observation RMA recurrence, and LR is
+`[0, 0, 1, 1]`. On the signed full-range fall, SR is `[0, 0, 1, 1]`.
+Adjacent UInt64 closes at and above `2**63` also collect across the tested
+Polars engines. This path includes requests for TA-Lib when the binding is absent.
+
+- **Unsigned private volume.** For UInt32 or UInt64 volumes `[9, 7, 9, 3]`
+  and signed closes `[0, 1, 0, -1]`, public OBV is `[0, 7, -2, -5]`.
+  The private product coerces the falling sign to null, including on a
+  falling bar with zero volume. The private levels are `[0, 7, null, null]`,
+  so both averages carry their previous state and the final SR is zero.
+- **Signed private accumulation.** Closes `[0, 1, 2, 1, 0]` with Int64 volume
+  `[1, 2**63-1, 2**63-1, 2**63-1, 2**63-1]` wrap the private cumulative
+  input despite exact price direction. The final LR/SR pair is `(1, 0)`.
+  The same binary64 recurrence on the exact public levels yields `(0, 1)`.
+  The unsigned product gap and signed accumulation wrap require a separate
+  volume-arithmetic change with its own availability and range checks.
+- **C private price conversion.** With TA-Lib 0.8.0 linked to C 0.8.1,
+  Int64 closes `[2**63-3, 2**63-2, 2**63-1, 2**63-2]` and volumes
+  `[0, 7, 9, 3]` publish Float64 OBV `[0, 7, 16, 13]`. In the private
+  wide-volume fallback, those prices round to the same double. Direct
+  C OBV supplies four zeros to both RMAs, and both flags stay zero.
+- **Binary64 recurrence.** For `N = 2**62`, closes `[0, 1, 0]` and volumes
+  `[0, N, 3*N//2-1]` give exact levels `[0, N, 1-N//2]`. The final exact
+  rational RMA(2) is `1/2`. Converting the final level to binary64 loses
+  the unit, so the published RMA(2) and its run-length comparison tie at
+  zero. The existing binary64 seed and recurrence govern the flags.
+
 ### Drawdown, SMC and THERMO
 
 DRAWDOWN subtracts the original closing price from its running peak in a

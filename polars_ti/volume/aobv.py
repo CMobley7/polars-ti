@@ -20,7 +20,7 @@ from polars_ti.utils._volume import (
     volume_projection,
     volume_types,
 )
-from polars_ti.utils._volume_ma import exact_volume_mode, uses_native_midpoint, volume_average
+from polars_ti.utils._volume_ma import _EXACT_MODES, _resolve_mode, uses_native_midpoint, volume_average
 from polars_ti.volume.obv import _c_obv, _native_obv, obv
 
 
@@ -214,8 +214,17 @@ def aobv(
             historical_raw = _c_obv(close_expr, volume_expr, exact_volume=False).alias("OBV")
         else:
             private = pl.when(integral).then(obv_expr).cast(pl.Int128, strict=False)
-            legacy_close = pl.when(~integral).then(close_expr) if exact_volume_mode(mamode) else close_expr
-            legacy = _native_obv(legacy_close, volume_expr, exact_volume=False, stable_cumulative_dtype=True)
+            resolved = _resolve_mode(mamode)
+            # The resolved value can be a caller-provided str subclass.
+            exact_mode = resolved in _EXACT_MODES
+            legacy_close = pl.when(~integral).then(close_expr) if exact_mode else close_expr
+            legacy = _native_obv(
+                legacy_close,
+                volume_expr,
+                exact_volume=False,
+                widen_direction=not exact_mode and resolved == "rma",
+                stable_cumulative_dtype=True,
+            )
             historical_raw = _native_obv(
                 close_expr, volume_expr, exact_volume=False, exact_price=False, stable_cumulative_dtype=True
             ).alias("OBV")

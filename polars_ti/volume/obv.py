@@ -70,6 +70,7 @@ def _native_obv(
     *,
     exact_volume: bool = True,
     exact_price: bool = True,
+    widen_direction: bool = False,
     direct_cast: bool = False,
     stable_cumulative_dtype: bool = False,
     steps_only: bool = False,
@@ -78,8 +79,9 @@ def _native_obv(
     started = (close.is_finite() & volume.is_finite()).fill_null(False).cum_max()
 
     def close_carrier(price_type: pl.DataType, volume_type: pl.DataType, _: pl.DataType) -> pl.DataType:
-        correct = exact_volume or volume_type in (pl.Float32, pl.Float64)
-        return pl.Int128 if correct and integral_dtype(price_type) and supported_dtype(volume_type) else price_type
+        # A signed Int128 difference spans every supported integer price pair.
+        widen = exact_volume or widen_direction or volume_type in (pl.Float32, pl.Float64)
+        return pl.Int128 if widen and integral_dtype(price_type) and supported_dtype(volume_type) else price_type
 
     def accumulator(price_type: pl.DataType, volume_type: pl.DataType, _: pl.DataType) -> pl.DataType:
         if not (supported_dtype(price_type) and integral_dtype(volume_type)):
