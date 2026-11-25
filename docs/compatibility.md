@@ -3,7 +3,7 @@
 | Component | Supported range | Reproducible development version |
 | :--- | :--- | :--- |
 | Python | 3.12, 3.13, 3.14 | 3.14.7 in `.python-version` |
-| Polars | >=1.41.1,!=2.0.0,<3 | 2.1.0 in `uv.lock` |
+| Polars | >=2.1.0,<3 | 2.1.0 in `uv.lock` |
 | NumPy | 2.5.5 | 2.5.5 |
 | Numba | 0.68.1 | 0.68.1 |
 | SciPy | 1.18.1 | 1.18.1 |
@@ -26,27 +26,26 @@ See the [NumPy release metadata](https://pypi.org/pypi/numpy/2.5.5/json),
 [SciPy release notes](https://docs.scipy.org/doc/scipy/release/1.18.0-notes.html),
 and [Numba support table](https://numba.readthedocs.io/en/stable/user/installing.html#version-support-information).
 
-## Why allow older Polars?
+## Why Polars 2.1.0 and later 2.x releases?
 
-Supporting an older compatible release lets applications upgrade Polars on their
-own schedule. CI tests the exact floor, **1.41.1**, and the locked release on
-every supported Python, both with and without TA-Lib. The endpoint matrix covers
-12 environments. Focused controls also cover Polars 1.44.2.
-All optional integrations are additionally tested with locked Polars on all
-three Python versions.
+The native Williams %R correction relies on the tested Polars 2.x expression
+behavior for Decimal division and its result dtype. Earlier 1.x engines differ
+on computed Decimal expressions. Polars 1.44.2 passed the focused WILLR
+arithmetic checks, but full native AOBV on a reduced UInt128 volume can panic
+in its single-worker streaming engine. Polars 2.0.0 can panic on grouped
+Unknown expressions in the auto and streaming engines even in a plain
+Polars query. The minimum supported release is 2.1.0.
 
-The former 1.41 floor is retained at its first non-yanked patch: **1.41.0 is
-yanked on PyPI** ([release metadata](https://pypi.org/pypi/polars/1.41.0/json)).
-Polars 2.0.0 is excluded because its auto and streaming engines can panic
-when grouping an expression whose planned dtype is Unknown and whose values
-materialize as Int16. Grouped drawdown, THERMO and SMC can encounter this
-engine failure. An application pinned to Polars 2.0.0 will get a dependency
-resolution conflict even if its own workloads use known dtypes or the
-in-memory engine. Polars 2.1.0 is the tested 2.x upgrade.
+Applications using Polars 1.x must upgrade Polars to adopt this Polars-TI
+release. They can keep their previous Polars-TI release and lock to continue
+using Polars 1.x. The examples below retain the historical endpoint versions
+where their behavior helps explain a migration.
 
-Releases before 1.41.1 have no current compatibility evidence in this matrix.
-Changing either boundary requires running the full parity and regression suite;
-do not relax numerical tolerances merely to make a version pass.
+CI exercises both an exact minimum installation and a locked installation on
+Python 3.12, 3.13 and 3.14 with TA-Lib installed and absent. Both installation
+paths currently resolve Polars 2.1.0, so the 12 jobs cover six distinct
+Python, Polars and binding combinations. CI also checks locked full extras
+on each supported Python.
 
 ## Polars 2.1 query behavior
 
@@ -120,7 +119,7 @@ unsigned input, 1.41.1 publishes a true-null percent-band span where
 1.44.2 and 2.1.0 publish values. Squeeze and Squeeze Pro can also change
 their band-containment flags on the same input. That difference already
 exists between 1.41.1 and 1.44.2 and remains under in-memory collection on
-2.1.0. Use the retained 1.41.1 endpoint to replay that result exactly.
+2.1.0. The previous Polars-TI release and its Polars 1.41.1 environment reproduce that result.
 
 On Polars 2.1.0, native SMA BBANDS with a computed Null price such as
 `pl.col("price") / 2.0` can raise a Float64/Null schema error on auto or

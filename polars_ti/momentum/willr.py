@@ -29,7 +29,8 @@ from polars_ti.utils._validate import v_expr
 def _native_willr(high: pl.Expr, low: pl.Expr, close: pl.Expr, length: int) -> pl.Expr:
     highest = high.rolling_max(window_size=length, min_samples=length)
     lowest = low.rolling_min(window_size=length, min_samples=length)
-    legacy = (close - lowest) / (highest - lowest) - 1
+    original_width = highest - lowest
+    legacy = (close - lowest) / original_width - 1
     target = pl.dtype_of(legacy)
     permitted = ~declared_decimal_prices(high, low, close)
     range_pair = permitted & integral_prices(high, low)
@@ -49,13 +50,52 @@ def _native_willr(high: pl.Expr, low: pl.Expr, close: pl.Expr, length: int) -> p
     lower = difference(close, lowest, lower_pair) / width - 1
     from_high = movement_integer(close, upper_pair) - movement_integer(highest, upper_pair)
     upper = from_high.cast(target, strict=False) / width
+    prices = (high, low, close)
+    all_named = all(
+        price.meta.undo_aliases().meta.is_column() and not price.meta.has_multiple_outputs() for price in prices
+    )
+    compact = (
+        not all_named
+        and sum(price.meta.is_column() for price in prices) >= 2
+        and not any(price.meta.has_multiple_outputs() for price in prices)
+    )
     upper = pl.when((from_high == 0) & (width != 0)).then(0).otherwise(upper)
-    # The lower-end sequence retains the native IEEE result on nonfinite rows.
     use_upper = upper_pair & finite_observation(lowest) & finite_observation(width)
     result = pl.when(use_upper).then(upper).otherwise(lower)
     # Keep the final scaling outside type selection so an uncorrected
     # Decimal expression retains its historically materialized dtype.
-    return 100 * movement_result(eligible, result, legacy)
+
+    high_type, low_type, close_type, width_type = map(pl.dtype_of, prices + (original_width,))
+    may_wrap = width_type.matches(cs.unsigned_integer()) | (width_type == high_type) | (width_type == low_type)
+    active = close_type.matches(cs.decimal()) & integral_prices(high, low, original_width) & may_wrap
+
+    widened = pl.when(active).then(highest).cast(pl.Int128, strict=False) - pl.when(active).then(lowest).cast(
+        pl.Int128, strict=False
+    )
+    if compact:
+        wrapped = active & widened.cast(width_type, strict=False).is_null()
+        # A one-item list binds the rolling width once per row, including when
+        # the caller slices or reduces WILLR within a group.
+        bound = pl.struct(
+            pl.when(permitted).then(pl.lit(None).cast(target)).alias("declaration"),
+            widened.alias("wide"),
+        )
+        wide = pl.element().struct.field("wide")
+        corrected_width = pl.concat_list(bound).list.agg(
+            pl.when(wide.cast(width_type, strict=False).is_null()).then(wide).first()
+        )
+    else:
+        wrapped = active & (widened != pl.when(active).then(original_width).cast(pl.Int128, strict=False))
+        corrected_width = pl.when(wrapped).then(widened)
+    numerator = close - lowest
+    ratio_type = pl.dtype_of(numerator / original_width)
+    repaired = (numerator / corrected_width).cast(ratio_type, strict=False) - 1
+    # Mask the subtraction on wrapped rows. This leaves the numerator and
+    # original denominator intact for native validation of all other dtypes.
+    retained = numerator / original_width - pl.when(~wrapped).then(pl.lit(1))
+    fallback = pl.when(active).then(repaired).cast(target, strict=False).fill_null(retained)
+    exact = pl.when(eligible).then(result).cast(target, strict=False)
+    return 100 * pl.when(eligible).then(exact).otherwise(fallback)
 
 
 def _c_willr(frame: pl.DataFrame, length: int) -> pl.Series:

@@ -59,7 +59,8 @@ TA-Lib's KAMA (different internal fast/slow constants). The full list is in
 ## CI coverage
 
 CI runs the full test suite on **Python 3.12, 3.13 and 3.14**, each with
-**Polars 1.41.1 and the locked release**, and **TA-Lib installed and absent**.
+**the Polars 2.1.0 minimum and the locked release**, and **TA-Lib installed and absent**.
+Both Polars installations currently resolve to 2.1.0.
 See [compatibility](compatibility.md) and [development](development.md#ci-matrix).
 You can reproduce the no-TA-Lib path locally even with TA-Lib installed:
 

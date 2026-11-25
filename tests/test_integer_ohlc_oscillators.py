@@ -2,19 +2,27 @@
 
 import math
 import os
+import re
 import subprocess
 import sys
 import textwrap
 from decimal import Decimal
 from fractions import Fraction
+from io import BytesIO, StringIO
+from itertools import product
+from typing import Literal
 
 import numpy as np
 import polars as pl
+import polars.selectors as cs
 import pytest
 from numpy.typing import NDArray
 
 import polars_ti as ti
 from polars_ti.maps import Imports
+from polars_ti.utils._movement import movement_integer, movement_result
+from polars_ti.utils._polars import POLARS_2, POLARS_MAJOR_MINOR
+from polars_ti.utils._price import declared_decimal_prices, finite_observation, integral_prices
 from tests.test_indicator_price_consumers import PRICE_PATTERN, _frame
 
 _NAN = math.nan
@@ -283,6 +291,26 @@ def test_williams_native_ieee_and_c_clipping_on_malformed_or_flat_bars(
     _values(_check(frame, ti.willr(*_NAMES, 2, talib=requested), "WILLR_2"), expected)
 
 
+@pytest.mark.parametrize("dtype,peak", [(pl.Int8, 127), (pl.UInt8, 255)])
+@pytest.mark.parametrize("computed", ["named", "computed_high", "computed_low"])
+def test_williams_native_uses_legacy_formula_when_a_finite_float16_range_overflows(
+    dtype: pl.DataType, peak: int, computed: str
+) -> None:
+    frame = _prices([peak, peak, peak, 1], [-65_504.0] * 4, [peak, peak - 1, 0, 1], (dtype, pl.Float16, dtype)).lazy()
+    high, low = pl.col("high"), pl.col("low")
+    if computed == "computed_high":
+        high += pl.lit(0, dtype)
+    elif computed == "computed_low":
+        low = low.shift(0)
+    query = frame.select(ti.willr(high, low, "close", 2, talib=False))
+    schema = pl.Schema({"WILLR_2": pl.Float16})
+    assert query.collect_schema() == schema
+    for engine in ("in-memory", "streaming"):
+        result = query.collect(engine=engine)
+        assert result.schema == schema
+        _values(result.to_series(), [None, _NAN, -100.0, -100.0])
+
+
 @_C
 @pytest.mark.parametrize("missing", [None, *_NAMES])
 @pytest.mark.parametrize("dtype", [pl.Int8, pl.Int64])
@@ -385,6 +413,1226 @@ def test_native_declared_decimal_preserves_its_own_arithmetic_order() -> None:
     expected = frame.select(reference.alias("WILLR_2")).to_series()
     result = _check(frame, ti.willr(*_NAMES, 2, talib=False), "WILLR_2", dtype=pl.Decimal(38, 2))
     assert result.equals(expected)
+
+
+@pytest.mark.parametrize("high,low", [(127, -128), (8, 2)])
+@pytest.mark.parametrize("compound", [False, True])
+@pytest.mark.parametrize("requested", [False, True])
+def test_mixed_decimal_willr_publishes_native_or_binding_result(
+    high: int, low: int, compound: bool, requested: bool
+) -> None:
+    frame = _prices([high] * 4, [low] * 4, [0] * 4, (pl.Int8,) * 3).with_columns(
+        pl.Series("close", [Decimal("0.70")] * 4, pl.Decimal(20, 2))
+    )
+    close = pl.col("close") / 2.0 if compound else pl.col("close")
+    expr = ti.willr("high", "low", close, 2, talib=requested)
+    c_route = requested and Imports["talib"]
+    decimal_close = frame.lazy().select(close).collect_schema()["close"].is_decimal()
+    if c_route:
+        from talib import WILLR
+
+        prices = frame.select(pl.col("high", "low").cast(pl.Float64), close.cast(pl.Float64))
+        expected = WILLR(*(series.to_numpy() for series in prices), 2)
+        result = _check(frame, expr, "WILLR_2")
+        np.testing.assert_array_equal(result.to_numpy(), expected)
+        assert result.null_count() == 0
+    elif decimal_close:
+        value = Decimal("-50.00" if high == 127 else "-127.00" if compound else "-122.00")
+        result = _check(frame, expr, "WILLR_2", dtype=pl.Decimal(38, 2))
+        assert result.to_list() == [None, value, value, value]
+    else:
+        result = _check(frame, expr, "WILLR_2")
+        value = -49.66666666666667 if high == 127 else -127.49999999999999
+        assert [number.hex() if number is not None else None for number in result] == [None, *[value.hex()] * 3]
+
+
+@pytest.mark.parametrize("form", ["direct", "aliased", "computed", "compact", "selector"])
+@pytest.mark.parametrize("decimal_close", [False, True], ids=["ordinary", "decimal"])
+@pytest.mark.parametrize("requested", [False, True], ids=["native", "fallback"])
+@pytest.mark.parametrize("format", ["binary", "json"])
+@pytest.mark.parametrize("target", ["expression", "lazyframe"])
+def test_mixed_decimal_willr_round_trips_without_cloudpickle(
+    form: str,
+    decimal_close: bool,
+    requested: bool,
+    format: Literal["binary", "json"],
+    target: Literal["expression", "lazyframe"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if requested and Imports["talib"]:
+        pytest.skip("requires native fallback with TA-Lib absent")
+    monkeypatch.setitem(sys.modules, "cloudpickle", None)
+    if decimal_close:
+        frame = _prices([127] * 4, [-128] * 4, [0] * 4, (pl.Int8,) * 3).with_columns(
+            pl.Series("close", [Decimal("0.70")] * 4, pl.Decimal(20, 2))
+        )
+        expected = pl.Series("WILLR_2", [None, *[Decimal("-50.00")] * 3], pl.Decimal(38, 2))
+    else:
+        frame = _prices([12] * 4, [4] * 4, [7] * 4, (pl.Int64,) * 3)
+        expected = pl.Series("WILLR_2", [None, -62.5, -62.5, -62.5], pl.Float64)
+    high, low, close = map(pl.col, _NAMES)
+    if form == "aliased":
+        high, low, close = high.alias("hh"), low.alias("ll"), close.alias("cc")
+    elif form == "compact":
+        low = low.shift(0)
+    elif form == "selector":
+        high = pl.col("^high$")
+    elif form == "computed":
+        high = high + pl.lit(0, frame.schema["high"])
+        low = low + pl.lit(0, frame.schema["low"])
+        close = close.shift(0)
+    expression = ti.willr(high, low, close, 2, talib=requested)
+    assert expression is not None
+    query = frame.lazy().select(expression)
+    original = expression.meta if target == "expression" else query
+    payload = original.serialize(format=format)
+    source = BytesIO(payload) if isinstance(payload, bytes) else StringIO(payload)
+    if target == "expression":
+        restored = frame.lazy().select(pl.Expr.deserialize(source, format=format))
+    else:
+        restored = pl.LazyFrame.deserialize(source, format=format)
+    schema = pl.Schema({expected.name: expected.dtype})
+    assert restored.collect_schema() == query.collect_schema() == schema
+    for engine in ("in-memory", "streaming"):
+        result = restored.collect(engine=engine)
+        assert result.schema == schema
+        assert result.to_series().equals(expected)
+        assert result.equals(query.collect(engine=engine))
+
+
+def _williams_projection(
+    frame: pl.LazyFrame, expr: pl.Expr | None, layout: Literal["flat", "window", "group"]
+) -> pl.LazyFrame:
+    assert expr is not None
+    if layout == "window":
+        return frame.select(expr.over("g"))
+    if layout == "group":
+        return frame.group_by("g", maintain_order=True).agg(expr)
+    return frame.select(expr)
+
+
+@pytest.mark.parametrize(
+    "dtype,carrier,high,low,scale,close,value",
+    [
+        (pl.Int64, pl.Int128, _A - 1, -_A, 2, "0.70", "-50.00"),
+        (pl.Int64, pl.Int128, -_A, _A - 1, 2, "0.70", "-50.00"),
+        (pl.UInt64, pl.Int128, 0, 2 * _A - 1, 2, f"{_A}.70", "-50.00"),
+        (pl.Int8, pl.Int16, 127, -128, 0, str(10**38 - 129), "39215686274509803921568627450980392100"),
+        (pl.Int8, pl.Int16, -128, 127, 2, "-" + "9" * 33 + "872.00", "392156862745098039215686274509803821.00"),
+        (pl.Int8, pl.Int16, 127, -128, 35, "871.99", "292.15294117647058823529411764705882400"),
+        (pl.Int64, pl.Int128, _A - 1, -_A, 19, str(10**19 - 1 - _A), "-45.7898913757247783000"),
+    ],
+)
+@pytest.mark.parametrize("layout", ["flat", "window", "group"])
+def test_mixed_decimal_willr_matches_external_exact_width(
+    dtype: pl.DataType,
+    carrier: pl.DataType,
+    high: int,
+    low: int,
+    scale: int,
+    close: str,
+    value: str,
+    layout: Literal["flat", "window", "group"],
+) -> None:
+    start = 1 if layout == "flat" else 2
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [high] * 6, dtype),
+            pl.Series("low", [low] * 6, dtype),
+            pl.Series("close", [Decimal(close)] * 6, pl.Decimal(38, scale)),
+            pl.Series("width", [None] * start + [high - low] * (6 - start), carrier),
+            pl.Series("g", [1, 0] * 3),
+        ]
+    ).lazy()
+    high_expr, low_expr, close_expr = map(pl.col, _NAMES)
+    name = "WILLR_2"
+    expr = ti.willr(high_expr.alias("hh"), low_expr.alias("ll"), close_expr, 2, talib=False)
+    reference = (100 * ((close_expr - low_expr.rolling_min(2)) / pl.col("width") - 1)).alias(name)
+    oracle = _williams_projection(frame, reference, layout)
+    query = _williams_projection(frame, expr, layout)
+    assert query.collect_schema() == oracle.collect_schema()
+    for engine in ("in-memory", "streaming"):
+        result = query.collect(engine=engine)
+        truth = oracle.collect(engine=engine)
+        assert result.schema == truth.schema
+        assert result.equals(truth)
+        if layout == "group":
+            assert result["g"].to_list() == [1, 0]
+        if scale == 19 and pl.__version__ not in ("1.41.1", "2.1.0"):
+            continue
+        expected = None if scale == 19 and not POLARS_2 else Decimal(value)
+        expected_values = (
+            [[None, expected, expected]] * 2 if layout == "group" else ([None] * start + [expected] * (6 - start))
+        )
+        assert result[name].to_list() == expected_values
+
+
+@pytest.mark.parametrize(
+    "low,close,scale,operation", [(-128, "999.99", 35, "subtraction"), (-98, "-99", 36, "multiplication")]
+)
+def test_mixed_decimal_willr_matches_checked_arithmetic_error(low: int, close: str, scale: int, operation: str) -> None:
+    decimal = pl.Decimal(38, scale)
+    frame = (
+        _prices([127] * 4, [low] * 4, [0] * 4, (pl.Int8,) * 3)
+        .with_columns(
+            pl.Series("close", [Decimal(close)] * 4, decimal),
+            pl.Series("width", [None, *[127 - low] * 3], pl.Int16),
+        )
+        .lazy()
+    )
+    high_expr, low_expr, close_expr = map(pl.col, _NAMES)
+
+    def query() -> pl.LazyFrame:
+        return frame.select(ti.willr(high_expr.alias("hh"), low_expr.alias("ll"), close_expr, 2, talib=False))
+
+    reference = frame.select((100 * ((close_expr - low_expr.rolling_min(2)) / pl.col("width") - 1)).alias("WILLR_2"))
+    assert query().collect_schema() == reference.collect_schema() == pl.Schema({"WILLR_2": decimal})
+    for engine in ("in-memory", "streaming"):
+        try:
+            truth = reference.collect(engine=engine)
+        except pl.exceptions.ComputeError as oracle_error:
+            assert operation == "subtraction" or pl.__version__ != "1.41.1"
+            assert f"overflow in decimal {operation}" in str(oracle_error)
+            with pytest.raises(pl.exceptions.ComputeError) as actual_error:
+                query().collect(engine=engine)
+            assert str(actual_error.value).splitlines()[0] == str(oracle_error).splitlines()[0]
+        else:
+            assert operation == "multiplication" and pl.__version__ != "2.1.0"
+            actual = query().collect(engine=engine)
+            assert actual.schema == truth.schema
+            assert actual.equals(truth)
+            if pl.__version__ == "1.41.1":
+                assert actual["WILLR_2"].to_list() == [None] * 4
+
+
+@pytest.mark.parametrize("low,high", [(0, 8), (-100, 100)])
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_mixed_decimal_willr_retains_half_even_rounding_in_chunked_windows(low: int, high: int, offset: int) -> None:
+    ratios = [Fraction(1, 8), Fraction(3, 8), Fraction(-1, 8), Fraction(-3, 8)] * 3
+    # The second group moves from a narrow range to the wide range and back within one window partition.
+    highs = [high, 8, high, 8, high, high, high, 8, high, 8, high, 8]
+    lows = [low, 0, low, 0, low, low, low, 0, low, 0, low, 0]
+    groups = [1, 0] * 6
+    seen: dict[int, tuple[int, int]] = {}
+    expected: list[Decimal | None] = []
+    closes: list[Decimal] = []
+    for group, peak, trough, ratio in zip(groups, highs, lows, ratios, strict=True):
+        prior = seen.get(group)
+        seen[group] = (peak, trough)
+        if prior is None:
+            closes.append(Decimal(0))
+            expected.append(None)
+            continue
+        highest, lowest = max(peak, prior[0]), min(trough, prior[1])
+        price = lowest + ratio * (highest - lowest)
+        closes.append(Decimal(price.numerator) / Decimal(price.denominator))
+        expected.append(Decimal(round(100 * ratio) - 100).quantize(Decimal("0.00")))
+    frame = _prices(highs, lows, [0] * len(groups), (pl.Int8,) * 3).with_columns(
+        pl.Series("g", groups), pl.Series("close", closes, pl.Decimal(20, 2))
+    )
+    frame = pl.concat([frame[:3], frame[3:5], frame[5:]], rechunk=False)
+    close = pl.col("close").shift(0).alias("cc")
+    expr = ti.willr(pl.col("high").alias("hh"), "low", close, 2, talib=False, offset=offset)
+    query = frame.lazy().select(expr.over("g"))
+    expected_output = [
+        expected[index - 2 * offset] if 0 <= index - 2 * offset < len(expected) else None
+        for index in range(len(expected))
+    ]
+    assert query.collect_schema() == pl.Schema({"WILLR_2": pl.Decimal(38, 2)})
+    for engine in ("in-memory", "streaming"):
+        result = query.collect(engine=engine)
+        assert result.schema == pl.Schema({"WILLR_2": pl.Decimal(38, 2)})
+        assert result["WILLR_2"].to_list() == expected_output
+
+
+@pytest.mark.parametrize("count", range(4))
+@pytest.mark.parametrize("layout", ["flat", "group"])
+@pytest.mark.parametrize("family", ["regex", "selector", "positional", "computed"])
+@pytest.mark.parametrize("position", range(3), ids=_NAMES)
+def test_mixed_decimal_willr_preserves_selector_expansion(
+    count: int, layout: Literal["flat", "group"], family: str, position: int
+) -> None:
+    decimal_input = pl.Decimal(20, 2)
+    source_types = (pl.Int8, pl.Int8, decimal_input)
+    values = (127, -128, Decimal("0.70"))
+    selected_columns = [
+        pl.Series(f"price_{index}", [value] * 4, dtype)
+        for index, (value, dtype) in enumerate(
+            ((values[position], source_types[position]), (0, pl.Int16), (0.0, pl.Float32))[:count]
+        )
+    ]
+    frame = pl.DataFrame(
+        [
+            *(
+                pl.Series(name, [value] * 4, dtype)
+                for name, value, dtype in zip(_NAMES, values, source_types, strict=True)
+            ),
+            pl.Series("g", [1, 0] * 2),
+            *selected_columns,
+        ]
+    ).lazy()
+    selector = {
+        "regex": pl.col("^price_.*$"),
+        "selector": cs.starts_with("price_"),
+        "positional": pl.nth(list(range(4, 4 + count))) if count else pl.col([]),
+        "computed": cs.starts_with("price_") + pl.lit(0, pl.Int8),
+    }[family]
+    inputs: list[str | pl.Expr] = list(_NAMES)
+    inputs[position] = selector
+    if count > 1:
+        message = "DataType expression are not allowed to expand to more than 1 expression"
+        expanded = [tuple(inputs)]
+        if position == 1:
+            expanded.extend([(selector, selector, "close"), (selector,) * 3])
+        for prices in expanded:
+            query = _williams_projection(frame, ti.willr(*prices, 2, talib=False), layout)
+            with pytest.raises(pl.exceptions.InvalidOperationError, match=message):
+                query.collect_schema()
+            for engine in ("in-memory", "streaming"):
+                with pytest.raises(pl.exceptions.InvalidOperationError, match=message):
+                    query.collect(engine=engine)
+        return
+    expr = ti.willr(*inputs, 2, talib=False)
+    assert expr is not None
+    value = Decimal("-50.00")
+    if layout == "group":
+        rows = [(1, [None, value]), (0, [None, value])] if count else [(1,), (0,)]
+    else:
+        rows = [(None,), (value,), (value,), (value,)] if count else []
+    decimal = pl.Decimal(38, 2)
+    for name, projection in (
+        ("WILLR_2", expr),
+        ("price_0" if position == 2 else "close", expr.name.keep()),
+        ("out_WILLR_2", expr.name.prefix("out_")),
+        ("renamed", expr.alias("renamed")),
+    ):
+        schema = {"g": pl.Int64} if layout == "group" else {}
+        if count:
+            schema[name] = pl.List(decimal) if layout == "group" else decimal
+        query = _williams_projection(frame, projection, layout)
+        assert query.collect_schema() == pl.Schema(schema)
+        for engine in ("in-memory", "streaming"):
+            result = query.collect(engine=engine)
+            assert result.schema == pl.Schema(schema)
+            assert result.rows() == rows
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pl.Date,
+        *[pl.Datetime(unit, zone) for unit, zone in product(("ms", "us", "ns"), (None, "UTC", "America/New_York"))],
+    ],
+)
+@pytest.mark.parametrize("layout", ["flat", "window", "group"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_mixed_decimal_willr_preserves_temporal_projections(
+    dtype: pl.DataType, layout: Literal["flat", "window", "group"], empty: bool
+) -> None:
+    frame = pl.DataFrame({"g": [1, 0] * 2, "d": pl.Series([1, 2, 3, 4], dtype=pl.Date).cast(dtype)})
+    if empty:
+        frame = frame.clear()
+    date = pl.col("d")
+
+    def identity(series: pl.Series) -> pl.Series:
+        assert series.dtype == dtype
+        return series
+
+    batch = date.map_batches(identity, return_dtype=dtype, is_elementwise=True)
+    shifted = date + pl.duration(days=1)
+    operands = [
+        (date,) * 3,
+        (date.alias("hh"), date.alias("ll"), date),
+        (shifted,) * 3,
+        (batch, batch, date),
+        (pl.nth(1),) * 3,
+        (pl.col("^d$"), date, date),
+        (cs.by_name("d"), date, date),
+    ]
+    schema = pl.Schema(
+        {"g": pl.Int64, "WILLR_2": pl.List(pl.Float64)} if layout == "group" else {"WILLR_2": pl.Float64}
+    )
+    values = {
+        "flat": [(None,), (0.0,), (0.0,), (0.0,)],
+        "window": [(None,), (None,), (0.0,), (0.0,)],
+        "group": [(1, [None, 0.0]), (0, [None, 0.0])],
+    }
+    for prices in operands:
+        for requested in (False,) if Imports["talib"] else (False, True):
+            query = _williams_projection(frame.lazy(), ti.willr(*prices, 2, talib=requested), layout)
+            assert query.collect_schema() == schema
+            for engine in ("in-memory", "streaming"):
+                result = query.collect(engine=engine)
+                assert result.schema == schema
+                assert result.rows() == ([] if empty else values[layout])
+
+
+def _historical_willr_layout(high: pl.Expr, low: pl.Expr, close: pl.Expr, length: int) -> pl.Expr:
+    """Build the pre-repair expression for same-runtime schema, geometry and error controls."""
+    highest = high.rolling_max(window_size=length, min_samples=length)
+    lowest = low.rolling_min(window_size=length, min_samples=length)
+    old = (close - lowest) / (highest - lowest) - 1
+    target = pl.dtype_of(old)
+    allowed = ~declared_decimal_prices(high, low, close)
+    high_low = allowed & integral_prices(high, low)
+    close_low = allowed & integral_prices(close, low)
+    high_close = allowed & integral_prices(high, close) & (integral_prices(low) | pl.dtype_of(low).matches(cs.float()))
+
+    def difference(left: pl.Expr, right: pl.Expr, active: pl.Expr) -> pl.Expr:
+        wide = movement_integer(left, active) - movement_integer(right, active)
+        historical = pl.when(allowed).then(left - right).cast(target, strict=False)
+        return movement_result(active, wide, historical)
+
+    width = difference(highest, lowest, high_low)
+    from_low = difference(close, lowest, close_low) / width - 1
+    difference_high = movement_integer(close, high_close) - movement_integer(highest, high_close)
+    from_high = (
+        pl.when((difference_high == 0) & (width != 0))
+        .then(0)
+        .otherwise(difference_high.cast(target, strict=False) / width)
+    )
+    ordinary = (
+        pl.when(high_close & finite_observation(lowest) & finite_observation(width)).then(from_high).otherwise(from_low)
+    )
+    return (100 * movement_result(high_low | close_low | high_close, ordinary, old)).alias(f"WILLR_{length}")
+
+
+def _compare_serial_willr_streaming(historical: pl.LazyFrame, public: pl.LazyFrame) -> None:
+    """Compare the first streaming fault on native graphs with independently invalid siblings."""
+    program = textwrap.dedent("""
+        import sys
+        from io import BytesIO
+
+        import polars as pl
+
+        assert pl.thread_pool_size() == 1
+        def terminal():
+            length = int.from_bytes(sys.stdin.buffer.read(8), "big")
+            payload = sys.stdin.buffer.read(length)
+            query = pl.LazyFrame.deserialize(BytesIO(payload))
+            try:
+                result = query.collect(engine="streaming")
+            except pl.exceptions.PolarsError as error:
+                return type(error), str(error).splitlines()[0]
+            return result.schema, result.rows()
+
+        reference, actual = terminal(), terminal()
+        assert reference == actual, (reference, actual)
+    """)
+    payloads = (historical.serialize(), public.serialize())
+    data = b"".join(len(payload).to_bytes(8, "big") + payload for payload in payloads)
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        env={**os.environ, "POLARS_MAX_THREADS": "1"},
+        input=data,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def _match_untouched_willr(
+    frame: pl.LazyFrame,
+    high: pl.Expr,
+    low: pl.Expr,
+    close: pl.Expr,
+    layout: Literal["flat", "window", "group"],
+    *,
+    prime: bool = False,
+    competing_stream_errors: bool = False,
+) -> None:
+    """Match the same-engine historical schema, first diagnostic, physical values and null children."""
+
+    def plan(historical: bool) -> pl.LazyFrame:
+        expr = (
+            _historical_willr_layout(high, low, close, 2) if historical else ti.willr(high, low, close, 2, talib=False)
+        )
+        return _williams_projection(frame, expr, layout)
+
+    for phase in ("schema", "in-memory", "streaming"):
+        if (
+            competing_stream_errors
+            and phase == "streaming"
+            and layout == "flat"
+            and POLARS_MAJOR_MINOR == (2, 2)
+            and pl.thread_pool_size() > 1
+        ):
+            # On 2.2 either invalid sibling can finish first in the flat streaming plan.
+            _compare_serial_willr_streaming(plan(True), plan(False))
+            continue
+
+        def terminal(historical: bool) -> pl.Schema | pl.DataFrame:
+            query = plan(historical)
+            if phase == "schema":
+                return query.collect_schema()
+            if prime:
+                query.collect_schema()
+            return query.collect(engine=phase)
+
+        try:
+            expected = terminal(True)
+        except pl.exceptions.PolarsError as error:
+            with pytest.raises(type(error)) as diagnostic:
+                terminal(False)
+            assert type(diagnostic.value) is type(error)
+            # Internal physical column numbers differ between separately built plans.
+            pattern = r"(_POLARS_TMP_(?:PHYS_)?)\d+"
+            actual_message = re.sub(pattern, r"\1N", str(diagnostic.value).splitlines()[0])
+            reference_message = re.sub(pattern, r"\1N", str(error).splitlines()[0])
+            assert actual_message == reference_message
+        else:
+            actual = terminal(False)
+            if isinstance(expected, pl.DataFrame):
+                assert isinstance(actual, pl.DataFrame)
+                assert actual.schema == expected.schema
+                assert repr(actual.rows()) == repr(expected.rows())
+            else:
+                assert actual == expected
+
+
+@pytest.mark.parametrize("invalid_price", ["high", "close"])
+def test_willr_competing_unknown_and_temporal_operands_preserve_first_error(invalid_price: str) -> None:
+    frame = pl.LazyFrame(schema={"high": pl.Int8, "low": pl.Date, "close": pl.Decimal(20, 2), "binary": pl.Binary})
+    unknown = pl.col("binary") * 1
+    high = unknown if invalid_price == "high" else pl.col("high")
+    close = unknown if invalid_price == "close" else pl.col("close")
+    _match_untouched_willr(frame, high, pl.col("low"), close, "flat")
+
+
+@pytest.mark.parametrize("layout", ["group", "window"])
+@pytest.mark.parametrize("prime", [False, True])
+@pytest.mark.parametrize(
+    ("prices", "close_kind", "computed"),
+    [
+        ("large-high", "struct", "low"),
+        ("large-low", "struct", "low"),
+        ("large-high", "struct", "high"),
+        ("large-high", "decimal-array", "low"),
+        ("large-high", "numeric", "close"),
+        ("inverted", "list", "low"),
+        ("inverted", "numeric", "low"),
+        ("small", "array", "high"),
+        ("small", "list", "close"),
+        ("bool-low", "array", "high"),
+        ("bool-high", "list", "low"),
+    ],
+)
+def test_willr_excluded_width_keeps_grouped_arithmetic(
+    prices: str,
+    close_kind: str,
+    computed: str,
+    prime: bool,
+    layout: Literal["group", "window"],
+) -> None:
+    if prices == "bool-low":
+        high = pl.Series("high", [8, 6] * 4, pl.Int8)
+        low = pl.Series("low", [True, False] * 4, pl.Boolean)
+    elif prices == "bool-high":
+        high = pl.Series("high", [True, False] * 4, pl.Boolean)
+        low = pl.Series("low", [1, 2] * 4, pl.UInt8)
+    elif prices == "large-low":
+        high = pl.Series("high", [8, 6] * 4, pl.UInt8)
+        low = pl.Series("low", [2**127 + 8, 2**127 + 6] * 4, pl.UInt128)
+    elif prices == "large-high":
+        high = pl.Series("high", [2**127 + 10, 2**127 + 20] * 4, pl.UInt128)
+        low = pl.Series("low", [1, 2] * 4, pl.UInt64)
+    else:
+        high = pl.Series("high", ([1, 2] if prices == "inverted" else [10, 20]) * 4, pl.UInt128)
+        low = pl.Series("low", ([10, 20] if prices == "inverted" else [1, 2]) * 4, pl.UInt128)
+    if close_kind == "struct":
+        close = pl.Series("close", [{"a": 1.0}] * 8, pl.Struct({"a": pl.Float32}))
+    elif close_kind == "decimal-array":
+        close = pl.Series("close", [[Decimal("1.50"), None]] * 8, pl.Array(pl.Decimal(20, 2), 2))
+    elif close_kind == "list":
+        close = pl.Series("close", [[1.0, 2.0]] * 8, pl.List(pl.Float32))
+    elif close_kind == "array":
+        close = pl.Series("close", [[1.0, 2.0]] * 8, pl.Array(pl.Float32, 2))
+    else:
+        close = pl.Series("close", [1.0, 2.0] * 4, pl.Float64)
+    frame = pl.DataFrame([pl.Series("g", [0] * 4 + [1] * 4), high, low, close]).lazy()
+    args = [pl.col(name).shift(0) if name == computed else pl.col(name) for name in ("high", "low", "close")]
+    _match_untouched_willr(frame, args[0], args[1], args[2], layout, prime=prime)
+
+
+@pytest.mark.parametrize("layout", ["group", "window"])
+@pytest.mark.parametrize("extremum", ["high", "low"])
+@pytest.mark.parametrize("container", ["array", "list"])
+@pytest.mark.parametrize("prime", [False, True])
+def test_willr_reduced_extrema_preserve_first_nested_diagnostic(
+    layout: Literal["group", "window"], extremum: str, container: str, prime: bool
+) -> None:
+    close = (
+        pl.Series("close", [[[1.37, None], [-0.0, 5.7]]] * 8, pl.Array(pl.Float32, (2, 2)))
+        if container == "array"
+        else pl.Series("close", [[1.37, None, -0.0]] * 8, pl.List(pl.Float32))
+    )
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [0, 1] * 4),
+            pl.Series("high", [8.0] * 8, pl.Float32),
+            pl.Series("low", [2.0] * 8, pl.Float32),
+            close,
+        ]
+    ).lazy()
+    high, low = pl.col("high"), pl.col("low")
+    if extremum == "high":
+        high = high.max()
+    else:
+        low = low.min()
+    _match_untouched_willr(frame, high, low, pl.col("close"), layout, prime=prime)
+
+
+@pytest.mark.parametrize("extremum", ["high", "low"])
+@pytest.mark.parametrize("case", ["null", "sparse", "reduced", "singleton"])
+def test_willr_integral_extrema_preserve_null_container_rows(extremum: str, case: str) -> None:
+    samples: list[int | None] = [7, 5] * 4
+    if case == "null":
+        samples = [None] * 8
+    elif case == "sparse":
+        samples = [2, None, 1, None] * 2
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", samples if extremum == "high" else [8, 6] * 4, pl.Int8),
+            pl.Series("low", samples if extremum == "low" else [3, 1] * 4, pl.Int8),
+            pl.Series("close", [[[1.25, None], [-0.0, 5.0]]] * 8, pl.Array(pl.Float32, (2, 2))),
+        ]
+    ).lazy()
+    price = pl.col(extremum)
+    if case == "reduced":
+        price = price.first()
+    elif case == "singleton":
+        price = price.map_batches(lambda values: values.head(1), return_dtype=pl.Int8)
+    else:
+        price = price.shift(0)
+    high = price if extremum == "high" else pl.col("high")
+    low = price if extremum == "low" else pl.col("low")
+    _match_untouched_willr(frame, high, low, pl.col("close"), "flat")
+    if pl.__version__ == "2.1.0":
+        result = frame.select(ti.willr(high, low, "close", 2, talib=False)).collect(engine="in-memory")
+        assert result.shape == (8, 1)
+        assert result.to_series().null_count() == 8
+
+
+@pytest.mark.parametrize("extremum", ["high", "low"])
+@pytest.mark.parametrize("kind", ["decimal-array", "list", "struct"])
+@pytest.mark.parametrize("layout", ["flat", "group", "window"])
+def test_willr_integral_extrema_preserve_nested_first_error(
+    extremum: str, kind: str, layout: Literal["flat", "group", "window"]
+) -> None:
+    if kind == "decimal-array":
+        close = pl.Series("close", [[Decimal("2.75"), None]] * 8, pl.Array(pl.Decimal(20, 2), 2))
+    elif kind == "list":
+        close = pl.Series("close", [[-1, None, 3]] * 8, pl.List(pl.Int8))
+    else:
+        close = pl.Series(
+            "close", [{"a": -3, "b": Decimal("2.75")}] * 8, pl.Struct({"a": pl.Int8, "b": pl.Decimal(20, 2)})
+        )
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [0, 1] * 4),
+            pl.Series("high", [6, 9] * 4, pl.Int8),
+            pl.Series("low", [3, 1] * 4, pl.Int8),
+            close,
+        ]
+    ).lazy()
+    high, low = pl.col("high"), pl.col("low")
+    if extremum == "high":
+        high = high.max()
+    else:
+        low = low.min()
+    _match_untouched_willr(frame, high, low, pl.col("close"), layout, prime=True)
+
+
+@pytest.mark.parametrize("dtype", [pl.Int8, pl.UInt64])
+def test_willr_computed_low_keeps_positive_zero_at_inverted_upper_endpoint(dtype: type[pl.DataType]) -> None:
+    frame = pl.DataFrame(
+        [pl.Series(name, [value] * 4, dtype) for name, value in (("high", 2), ("low", 6), ("close", 2))]
+    ).lazy()
+    for engine in ("in-memory", "streaming"):
+        result = frame.select(ti.willr("high", pl.col("low").cast(dtype), "close", 2, talib=False)).collect(
+            engine=engine
+        )
+        assert [None if value is None else value.hex() for value in result.to_series()] == [None] + ["0x0.0p+0"] * 3
+
+
+def test_willr_computed_extremum_preserves_wide_unsigned_lower_ratio() -> None:
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [2**127 + 3, 7, 2**128 - 1, 4] * 2, pl.UInt128),
+            pl.Series("low", [2**63, 2, 2**64 - 1, 4] * 2, pl.UInt64),
+            pl.Series("close", [3, 3, None, 3] * 2, pl.Int8),
+        ]
+    ).lazy()
+    _match_untouched_willr(frame, pl.col("high").shift(0), pl.col("low"), pl.col("close"), "flat")
+
+
+@pytest.mark.parametrize("extremum", ["high", "low"])
+@pytest.mark.parametrize("prime", [False, True])
+def test_willr_length_changing_extremum_preserves_first_shape_error(extremum: str, prime: bool) -> None:
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [9] * 8, pl.Int8),
+            pl.Series("low", [3] * 8, pl.UInt16),
+            pl.Series("close", [4] * 8, pl.Int64),
+        ]
+    ).lazy()
+    high, low = pl.col("high"), pl.col("low")
+    if extremum == "high":
+        high = high.map_batches(lambda values: values.head(2), return_dtype=pl.Int8)
+    else:
+        low = low.map_batches(lambda values: values.head(2), return_dtype=pl.UInt16)
+    _match_untouched_willr(frame, high, low, pl.col("close"), "flat", prime=prime)
+
+
+@pytest.mark.parametrize("layout", ["group", "window"])
+@pytest.mark.parametrize("extremum", ["high", "low"])
+def test_willr_grouped_singleton_batch_preserves_numeric_output(
+    layout: Literal["group", "window"], extremum: str
+) -> None:
+    # A singleton Series still has vector semantics when the caller omits returns_scalar.
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [0, 1] * 4),
+            pl.Series("high", [8.0, 6.0, 10.0, 7.0] * 2, pl.Float32),
+            pl.Series("low", [2.0, 1.0, -1.0, 3.0] * 2, pl.Float32),
+            pl.Series("close", [4.0, 4.0, None, 4.0] * 2, pl.Float64),
+        ]
+    ).lazy()
+    high, low = pl.col("high"), pl.col("low")
+    singleton = pl.col(extremum).map_batches(lambda values: values.head(1), return_dtype=pl.Float32)
+    _match_untouched_willr(
+        frame,
+        singleton if extremum == "high" else high,
+        singleton if extremum == "low" else low,
+        pl.col("close"),
+        layout,
+    )
+
+
+@pytest.mark.parametrize("layout", ["flat", "group", "window"])
+@pytest.mark.parametrize("compound", [False, True], ids=["batch-high", "compound-close"])
+def test_mixed_decimal_willr_preserves_repaired_division_at_materialization(
+    layout: Literal["flat", "group", "window"], compound: bool
+) -> None:
+    high_value, low_value = 127, -128
+    close_type = pl.Decimal(38, 0 if compound else 35)
+    value = Decimal(0) if compound else Decimal("871.99")
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [0, 1] * 3),
+            pl.Series("high", [high_value] * 6, pl.Int8),
+            pl.Series("low", [low_value] * 6, pl.Int8),
+            pl.Series("close", [value] * 6, close_type),
+            pl.Series("exact", [high_value - low_value] * 6, pl.Int16),
+        ]
+    ).lazy()
+    high, low, close = map(pl.col, _NAMES)
+    if compound:
+        close = close / 2.0
+    else:
+        high = high.map_batches(lambda values: values, return_dtype=pl.Int8, is_elementwise=True)
+    if frame.select(close).collect_schema().dtypes()[0].is_decimal():
+        floor = low.rolling_min(2)
+        expected = (100 * ((close - floor) / pl.col("exact") - 1)).alias("WILLR_2")
+        reference = _williams_projection(frame, expected, layout)
+        public = _williams_projection(frame, ti.willr(high, low, close, 2, talib=False), layout)
+        assert public.collect_schema() == reference.collect_schema()
+        for engine in ("in-memory", "streaming"):
+            actual, wanted = public.collect(engine=engine), reference.collect(engine=engine)
+            assert actual.schema == wanted.schema
+            assert actual.equals(wanted)
+    else:
+        _match_untouched_willr(frame, high, low, close, layout)
+
+
+@pytest.mark.parametrize("layout", ["flat", "group", "window"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_willr_preserves_decimal_array_type_with_computed_extrema(
+    layout: Literal["flat", "group", "window"], nested: bool
+) -> None:
+    values = [Decimal("1.25"), None]
+    close = (
+        pl.Series("close", [[values, values]] * 8, pl.Array(pl.Decimal(20, 2), (2, 2)))
+        if nested
+        else pl.Series("close", [values] * 8, pl.Array(pl.Decimal(20, 2), 2))
+    )
+    frame = pl.DataFrame(
+        [pl.Series("high", [8] * 8, pl.Int8), pl.Series("low", [2] * 8, pl.Int8), close, pl.Series("g", [0, 1] * 4)]
+    ).lazy()
+    _match_untouched_willr(
+        frame, pl.col("high").shift(0), pl.col("low"), pl.col("close"), layout, competing_stream_errors=True
+    )
+    _match_untouched_willr(
+        frame, pl.col("^high$"), pl.col("low"), pl.col("close"), layout, competing_stream_errors=True
+    )
+
+
+@pytest.mark.parametrize("layout", ["flat", "group", "window"])
+@pytest.mark.parametrize("close_type", [pl.Float16, pl.Float32, pl.Decimal(20, 2)])
+def test_willr_preserves_declared_and_physical_types_for_delayed_decimal_extrema(
+    layout: Literal["flat", "group", "window"], close_type: pl.DataType
+) -> None:
+    close = Decimal("1.25") if isinstance(close_type, pl.Decimal) else 1.25
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [0, 1] * 4),
+            pl.Series("high", [Decimal("8.00")] * 8, pl.Decimal(20, 2)),
+            pl.Series("low", [2] * 8, pl.Int8),
+            pl.Series("close", [close, close, None, close] * 2, close_type),
+        ]
+    ).lazy()
+    _match_untouched_willr(frame, pl.col("high") / 2.0, pl.col("low"), pl.col("close"), layout)
+
+
+@pytest.mark.parametrize("layout", ["flat", "group", "window"])
+@pytest.mark.parametrize("close_type", [pl.Float32, pl.Int8])
+def test_willr_preserves_multifield_struct_low_first_error(
+    layout: Literal["flat", "group", "window"], close_type: pl.DataType
+) -> None:
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [0, 1] * 4),
+            pl.Series("high", [8] * 8, pl.Int8),
+            pl.Series("low", [{"a": 2.0, "b": 3}] * 8, pl.Struct({"a": pl.Float32, "b": pl.Int8})),
+            pl.Series("close", [4] * 8, close_type),
+        ]
+    ).lazy()
+    _match_untouched_willr(frame, pl.col("high").shift(0), pl.col("low"), pl.col("close"), layout)
+
+
+@pytest.mark.parametrize("high_type,low_type", [(pl.Float32, pl.Int8), (pl.Int64, pl.UInt64), (pl.UInt64, pl.Int8)])
+@pytest.mark.parametrize("scale", [36, 37])
+@pytest.mark.parametrize("layout", ["flat", "window", "group"])
+def test_mixed_decimal_willr_keeps_high_scale_real_division(
+    high_type: pl.DataType, low_type: pl.DataType, scale: int, layout: Literal["flat", "window", "group"]
+) -> None:
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [100] * 8, high_type),
+            pl.Series("low", [0] * 8, low_type),
+            pl.Series("close", [Decimal(".70"), Decimal("0"), None, Decimal("-.50")] * 2, pl.Decimal(38, scale)),
+            pl.Series("g", [1, 0] * 4),
+        ]
+    ).lazy()
+    high, low, close = map(pl.col, _NAMES)
+    _match_untouched_willr(frame, high, low, close, layout)
+    _match_untouched_willr(frame, high.alias("hh"), low.alias("ll"), close.alias("cc"), layout)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pl.Array(pl.Float16, (2, 2)),
+        pl.Array(pl.Float32, (2, 2)),
+        pl.Array(pl.Float32, (1, 2, 2)),
+        pl.Struct({"a": pl.Float32, "b": pl.Float32}),
+        pl.Struct({"a": pl.Float32, "b": pl.Float64}),
+    ],
+)
+def test_mixed_decimal_willr_preserves_narrow_nested_children(dtype: pl.DataType) -> None:
+    if isinstance(dtype, pl.Array):
+        tile = [[-0.0, 1.3], [None, 5.7]]
+        value = [tile] if len(dtype.shape) == 3 else tile
+    else:
+        value = {"a": 1.3, "b": -0.0}
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [8] * 8, pl.Float32),
+            pl.Series("low", [2] * 8, pl.Float32),
+            pl.Series("close", [value, value, None, value] * 2, dtype),
+        ]
+    ).lazy()
+    high, low, close = map(pl.col, _NAMES)
+    for prices in [
+        (high.shift(0), low, close),
+        (high, low.shift(0), close),
+        (high.shift(0), low.shift(0), close.shift(0)),
+    ]:
+        _match_untouched_willr(frame, *prices, "flat")
+
+
+@pytest.mark.parametrize("low_type", [pl.Int8, pl.UInt128])
+def test_mixed_decimal_willr_preserves_float_first_struct_with_decimal_child(low_type: pl.DataType) -> None:
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [8] * 8, pl.Int8),
+            pl.Series("low", [2] * 8, low_type),
+            pl.Series(
+                "close",
+                [{"a": 1.37, "b": Decimal(".1234")}, None] * 4,
+                pl.Struct({"a": pl.Float32, "b": pl.Decimal(30, 4)}),
+            ),
+        ]
+    ).lazy()
+    high, low, close = map(pl.col, _NAMES)
+    for prices in [
+        (high.shift(0), low, close),
+        (high, low.shift(0), close),
+        (high.shift(0), low.shift(0), close.shift(0)),
+    ]:
+        _match_untouched_willr(frame, *prices, "flat", competing_stream_errors=(low_type == pl.Int8))
+
+
+@pytest.mark.parametrize("low_type", [pl.Int8, pl.UInt128])
+@pytest.mark.parametrize("computed", ["high", "low"])
+def test_mixed_decimal_willr_preserves_struct_decimal_planning_error(low_type: pl.DataType, computed: str) -> None:
+    dtype = pl.Struct({"a": pl.Decimal(20, 2), "b": pl.Int8})
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [8] * 4, pl.Int8),
+            pl.Series("low", [2] * 4, low_type),
+            pl.Series("close", [{"a": Decimal(".70"), "b": 2}, None] * 2, dtype),
+        ]
+    ).lazy()
+    high, low, close = map(pl.col, _NAMES)
+    if computed == "high":
+        high = high.shift(0)
+    else:
+        low = low.shift(0)
+    _match_untouched_willr(frame, high, low, close, "flat")
+
+
+def _nested_willr_result(
+    frame: pl.LazyFrame,
+    layout: Literal["flat", "window", "group"],
+    engine: Literal["in-memory", "streaming"],
+    *,
+    prime: bool,
+) -> tuple[pl.Schema, pl.DataFrame | tuple[type[pl.exceptions.PolarsError], str]]:
+    """Compare the original terminal's phase, first diagnostic or complete physical output."""
+
+    def projection(historical: bool) -> pl.LazyFrame:
+        high, low, close = pl.col("high").alias("hh"), pl.col("low").alias("ll"), pl.col("close")
+        expr = (
+            _historical_willr_layout(high, low, close, 2) if historical else ti.willr(high, low, close, 2, talib=False)
+        )
+        return _williams_projection(frame, expr, layout)
+
+    # The schema observation must never prime a query designated for direct collection.
+    schema = projection(True).collect_schema()
+    assert projection(False).collect_schema() == schema
+    reference, query = projection(True), projection(False)
+    if prime:
+        assert reference.collect_schema() == query.collect_schema() == schema
+    try:
+        expected = reference.collect(engine=engine)
+    except pl.exceptions.PolarsError as error:
+        with pytest.raises(type(error)) as diagnostic:
+            query.collect(engine=engine)
+        first_line = str(error).splitlines()[0]
+        assert type(diagnostic.value) is type(error)
+        assert str(diagnostic.value).splitlines()[0] == first_line
+        return schema, (type(error), first_line)
+
+    result = query.collect(engine=engine)
+    assert result.schema == expected.schema
+    assert result.equals(expected)
+    return schema, result
+
+
+@pytest.mark.parametrize("array", [False, True])
+def test_mixed_decimal_willr_preserves_nested_outer_nulls_and_children(array: bool) -> None:
+    input_dtype = pl.Array(pl.Int8, 2) if array else pl.List(pl.Int8)
+    output_dtype = pl.Array(pl.Float64, 2) if array else pl.List(pl.Float64)
+    # Keep nested streaming morsels wider than one row even on high-worker hosts.
+    repeats = max(32, pl.thread_pool_size())
+    frame = pl.DataFrame(
+        [
+            pl.Series("g", [1, 0] * (2 * repeats)),
+            pl.Series("high", [8] * (4 * repeats), pl.Int8),
+            pl.Series("low", [2, 3, 4, 5] * repeats, pl.UInt128),
+            pl.Series("close", [[1, 2], [2, 3], None, [4, None]] * repeats, input_dtype),
+        ]
+    ).lazy()
+    if array:
+        message = (
+            'casting from Int128 to FixedSizeList(Field { name: "item", dtype: Float64, '
+            "is_nullable: true, metadata: None }, 2) not supported"
+        )
+    else:
+        message = (
+            "casting from Int128 to list type is not supported"
+            if POLARS_2
+            else "cannot cast List type (inner: 'Float64', to: 'Float64')"
+        )
+    column = "WILLR_2"
+    for layout in ("flat", "window", "group"):
+        schema = pl.Schema(
+            {"g": pl.Int64, column: pl.List(output_dtype)} if layout == "group" else {column: output_dtype}
+        )
+        for engine, prime in product(("in-memory", "streaming"), (False, True)):
+            planned, result = _nested_willr_result(frame, layout, engine, prime=prime)
+            assert planned == schema
+            if pl.__version__ in ("1.41.1", "2.1.0"):
+                if pl.__version__ == "1.41.1" or layout != "flat":
+                    assert result == (pl.exceptions.InvalidOperationError, message)
+                else:
+                    assert isinstance(result, pl.DataFrame)
+            if isinstance(result, pl.DataFrame) and layout == "flat":
+                assert result.schema == schema
+                assert result[column].is_null().to_list() == [False, False, True, False] * repeats
+                assert result[column].to_list() == [
+                    [None, None],
+                    [-100.0, -83.33333333333334],
+                    None,
+                    [-100.0, None],
+                    *(
+                        [[-116.66666666666667, -100.0], [-100.0, -83.33333333333334], None, [-100.0, None]]
+                        * (repeats - 1)
+                    ),
+                ]
+
+
+@pytest.mark.parametrize("shape", ["struct", "array-2d"])
+def test_mixed_decimal_willr_preserves_struct_and_multidimensional_array(shape: str) -> None:
+    children = [(None, None), (1, None), None, (4, 0), (0, 0), (3, 4)]
+    expected_children = [(None, None), (None, None), None, (math.inf, -math.inf), (-300.0, -300.0), (0.0, 100.0)]
+    if shape == "struct":
+        dtype = pl.Struct({"a": pl.Int8, "b": pl.Int16})
+        result_dtype = pl.Struct({"a": pl.Float64, "b": pl.Float64})
+        rows = [None if row is None else dict(zip(("a", "b"), row, strict=True)) for row in children]
+        expected = [None if row is None else dict(zip(("a", "b"), row, strict=True)) for row in expected_children]
+        errors = {
+            "1.41.1": (pl.exceptions.InvalidOperationError, "must specify one field in the struct"),
+            "1.44.1": (pl.exceptions.DuplicateError, "multiple fields with name 'a' found"),
+            "1.44.2": (pl.exceptions.DuplicateError, "multiple fields with name 'a' found"),
+        }
+    else:
+        dtype = pl.Array(pl.Int8, (2, 2))
+        result_dtype = pl.Array(pl.Float64, (2, 2))
+        rows = [None if row is None else [list(row), list(row)] for row in children]
+        expected = [None if row is None else [list(row), list(row)] for row in expected_children]
+        errors = {
+            "1.41.1": (
+                pl.exceptions.InvalidOperationError,
+                'casting from Int128 to FixedSizeList(Field { name: "item", dtype: FixedSizeList(Field { '
+                'name: "item", dtype: Float64, is_nullable: true, metadata: None }, 2), '
+                "is_nullable: true, metadata: None }, 2) not supported",
+            )
+        }
+    repeats = max(22, pl.thread_pool_size())
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [4, None, 3, 3, 2, 3] * repeats, pl.Int8),
+            pl.Series("low", [4, 4, 3, 3, 2, 3] * repeats, pl.UInt128),
+            pl.Series("close", rows * repeats, dtype),
+        ]
+    ).lazy()
+    for engine, prime in product(("in-memory", "streaming"), (False, True)):
+        schema, result = _nested_willr_result(frame, "flat", engine, prime=prime)
+        anchor = errors.get(pl.__version__)
+        if anchor is not None:
+            assert schema == pl.Schema({"WILLR_2": pl.Float64 if shape == "struct" else result_dtype})
+            assert result == anchor
+        if pl.__version__ == "2.1.0":
+            assert isinstance(result, pl.DataFrame)
+        if isinstance(result, pl.DataFrame):
+            assert schema == result.schema == pl.Schema({"WILLR_2": result_dtype})
+            assert result["WILLR_2"].is_null().to_list() == [False, False, True, False, False, False] * repeats
+            assert result["WILLR_2"].to_list() == expected * repeats
+
+
+def test_mixed_decimal_willr_keeps_the_first_competing_nested_extrema_error() -> None:
+    frame = pl.DataFrame({"price": [[1, 2], [2, 3], [3, 4], [4, 5]]}, schema={"price": pl.List(pl.Int8)}).lazy()
+    price = pl.col("price")
+
+    def projection() -> pl.LazyFrame:
+        return frame.select(ti.willr(price.alias("hh"), price.alias("ll"), price, 2, talib=False))
+
+    assert projection().collect_schema() == pl.Schema({"WILLR_2": pl.List(pl.Float64)})
+    for engine in ("in-memory", "streaming"):
+        with pytest.raises(pl.exceptions.InvalidOperationError) as diagnostic:
+            projection().collect(engine=engine)
+        assert str(diagnostic.value).splitlines()[0] == "rolling_min operation not supported for dtype `list[i8]`"
+
+
+@pytest.mark.parametrize("domain", ["date", "duration", "binary", "object-low", "object-close"])
+@pytest.mark.parametrize("terminal", ["schema", "in-memory", "streaming"])
+def test_mixed_decimal_willr_keeps_first_invalid_price_diagnostic(domain: str, terminal: str) -> None:
+    frame = pl.LazyFrame(schema={"high": pl.Int8, "low": pl.Int8, "close": pl.Decimal(20, 2), "obj": pl.Object})
+    high, low, close = map(pl.col, _NAMES)
+    error: type[pl.exceptions.PolarsError] = pl.exceptions.SchemaError
+    if domain == "object-close":
+        close, message = pl.col("obj"), "failed to determine supertype of object and i8"
+    elif domain == "object-low":
+        low, message = pl.col("obj"), "failed to determine supertype of decimal[20,2] and object"
+    elif domain == "binary":
+        low, message = low.cast(pl.String).cast(pl.Binary), "failed to determine supertype of decimal[20,2] and binary"
+    else:
+        error = pl.exceptions.InvalidOperationError
+        low = low.cast(pl.Int32).cast(pl.Date) if domain == "date" else low.cast(pl.Int64).cast(pl.Duration("ms"))
+        message = f"- not allowed on decimal[20,2] and {'date' if domain == 'date' else 'duration[ms]'}"
+    query = frame.select(ti.willr(high.alias("hh"), low.alias("ll"), close, 2, talib=False))
+    with pytest.raises(error) as diagnostic:
+        if terminal == "schema":
+            query.collect_schema()
+        else:
+            query.collect(engine=terminal)
+    assert str(diagnostic.value).splitlines()[0] == message
+
+
+def test_mixed_decimal_willr_keeps_delayed_decimal_schema_and_float_materialization() -> None:
+    frame = (
+        _prices([8] * 4, [2] * 4, [0] * 4, (pl.Int8,) * 3)
+        .with_columns(pl.Series("close", [Decimal("0.70")] * 4, pl.Decimal(38, 37)))
+        .lazy()
+    )
+    high, low, close = map(pl.col, _NAMES)
+    close /= 2.0
+    result = frame.select(ti.willr(high.alias("hh"), low.alias("ll"), close, 2, talib=False))
+    expected = frame.select(
+        (100 * ((close - low.rolling_min(2)) / (high.rolling_max(2) - low.rolling_min(2)) - 1)).alias("WILLR_2")
+    )
+    assert result.collect_schema() == expected.collect_schema()
+    if frame.select(close).collect_schema()["close"].is_decimal():
+        assert result.collect_schema()["WILLR_2"] == pl.Decimal(38, 37)
+    for engine in ("in-memory", "streaming"):
+        actual = result.collect(engine=engine)
+        assert actual.schema == pl.Schema({"WILLR_2": pl.Float64})
+        assert actual.equals(expected.collect(engine=engine))
+
+
+def test_mixed_decimal_willr_keeps_delayed_decimal_extrema_with_integer_close() -> None:
+    dtype = pl.Decimal(38, 37)
+    frame = pl.DataFrame(
+        [
+            pl.Series("high", [Decimal(value) for value in ("2.1", "2", "3", "1", "2", "3")], dtype),
+            pl.Series("low", [Decimal(value) for value in ("0.1", "1", "0", "1", "2", "1")], dtype),
+            pl.Series("close", [1, 2, 3, 4, 5, 6], pl.Int8),
+        ]
+    ).lazy()
+    high, low, close = map(pl.col, _NAMES)
+    high, low = high / 2.0, low / 2.0
+    highest, lowest = high.rolling_max(2), low.rolling_min(2)
+    formula = (100 * ((close - lowest) / (highest - lowest) - 1)).alias("WILLR_2")
+    expected = frame.select(formula)
+    query = frame.select(ti.willr(high, low, close, 2, talib=False))
+    assert query.collect_schema() == expected.collect_schema()
+    if pl.__version__ in ("1.41.1", "2.1.0"):
+        assert query.collect_schema()["WILLR_2"] == (pl.Float64 if POLARS_2 else dtype)
+    for engine in ("in-memory", "streaming"):
+        actual = query.collect(engine=engine)
+        assert actual.schema == pl.Schema({"WILLR_2": pl.Float64})
+        assert actual.equals(expected.collect(engine=engine))
+        assert actual["WILLR_2"][1].hex() == (95.0).hex()
+
+
+@pytest.mark.parametrize("shape", ["singleton", "short", "reduced", "typed-literal"])
+def test_mixed_decimal_willr_preserves_scalar_geometry(shape: str) -> None:
+    decimal = pl.Decimal(20, 2)
+    opening = Decimal("0.70")
+    rows = 1 if shape in ("singleton", "short") else 3
+    frame = _prices([127] * rows, [-128] * rows, [0] * rows, (pl.Int8,) * 3).with_columns(
+        pl.Series("close", [opening] * rows, decimal)
+    )
+    high, low, close = map(pl.col, _NAMES)
+    if shape == "reduced":
+        high, low, close = high.max(), low.min(), close.first()
+    elif shape == "typed-literal":
+        high, low, close = pl.lit(127, pl.Int8), pl.lit(-128, pl.Int8), pl.lit(opening, decimal)
+    length = 2 if shape == "short" else 1
+    name = f"WILLR_{length}"
+    schema = pl.Schema({name: pl.Decimal(38, 2)})
+    for engine, prime in product(("in-memory", "streaming"), (False, True)):
+        reference = frame.lazy().select(_historical_willr_layout(high, low, close, length))
+        query = frame.lazy().select(ti.willr(high, low, close, length, talib=False))
+        if prime:
+            assert reference.collect_schema() == query.collect_schema() == schema
+        original = reference.collect(engine=engine)
+        result = query.collect(engine=engine)
+        assert result.schema == original.schema == schema
+        assert result.shape == original.shape
+        if pl.__version__ in ("1.41.1", "1.41.2", "2.1.0"):
+            # On these two 1.x runtimes schema planning broadcasts the streaming scalar.
+            broadcast = pl.__version__ != "2.1.0" and engine == "streaming" and prime
+            assert result.height == (rows if broadcast else 1)
+        # Only geometry comes from the parent. Its historically wrapped denominator is incorrect.
+        assert result[name].to_list() == [None if length == 2 else Decimal("-50.00")] * result.height
+
+
+def test_mixed_decimal_willr_preserves_zero_width_diagnostic() -> None:
+    frame = (
+        _prices([8] * 4, [8] * 4, [0] * 4, (pl.Int8,) * 3)
+        .with_columns(pl.Series("close", [Decimal("0.70")] * 4, pl.Decimal(20, 2)))
+        .lazy()
+    )
+    expr = ti.willr(pl.col("high").alias("hh"), pl.col("low").alias("ll"), "close", 2, talib=False)
+    assert frame.select(expr).collect_schema() == pl.Schema({"WILLR_2": pl.Decimal(38, 2)})
+    for engine in ("in-memory", "streaming"):
+        with pytest.raises(pl.exceptions.ComputeError) as diagnostic:
+            frame.select(expr).collect(engine=engine)
+        assert str(diagnostic.value).splitlines()[0] == "division by zero Decimal"
+
+
+def test_mixed_decimal_willr_keeps_a_representable_mixed_sign_range() -> None:
+    frame = (
+        _prices([-2] * 4, [8] * 4, [0] * 4, (pl.Int8, pl.UInt8, pl.Int8))
+        .with_columns(
+            pl.Series("close", [Decimal("0.70")] * 4, pl.Decimal(None, 2)),
+            pl.Series("width", [None, -10, -10, -10], pl.Int16),
+        )
+        .lazy()
+    )
+    numerator = pl.col("close") - pl.col("low").rolling_min(2)
+    oracle = frame.select((100 * (numerator / pl.col("width") - 1)).alias("WILLR_2"))
+    query = frame.select(ti.willr(*_NAMES, 2, talib=False))
+    assert query.collect_schema() == oracle.collect_schema()
+    for engine in ("in-memory", "streaming"):
+        actual = query.collect(engine=engine)
+        expected = oracle.collect(engine=engine)
+        assert actual.schema == expected.schema
+        assert actual.equals(expected)
+        assert actual["WILLR_2"].to_list() == [None, *[Decimal("-27.00")] * 3]
+
+
+def test_mixed_decimal_willr_preserves_the_first_streaming_callback_failure() -> None:
+    # The historical streaming scheduler's order is deterministic with one worker.
+    program = textwrap.dedent("""\
+        from decimal import Decimal
+
+        import polars as pl
+        import pytest
+
+        import polars_ti as ti
+
+        traces = []
+        def price(name, dtype):
+            def batch(series):
+                traces.append((series.name, series.dtype))
+                if name != "low":
+                    raise ValueError(f"bad-{name}")
+                return series
+            return pl.col(name).map_batches(batch, return_dtype=dtype, is_elementwise=True)
+
+        decimal = pl.Decimal(20, 2)
+        frame = pl.DataFrame([
+            pl.Series("high", [127] * 6, pl.Int8),
+            pl.Series("low", [-128] * 6, pl.Int8),
+            pl.Series("close", [Decimal("0.70")] * 6, decimal),
+        ]).lazy()
+        def query():
+            return frame.select(ti.willr(
+                price("high", pl.Int8), price("low", pl.Int8), price("close", decimal), 2, talib=False
+            ))
+
+        assert pl.thread_pool_size() == 1
+        planned = query()
+        assert traces == []
+        assert planned.collect_schema() == pl.Schema({"WILLR_2": pl.Decimal(38, 2)})
+        assert traces == []
+        with pytest.raises(ValueError) as diagnostic:
+            query().collect(engine="streaming")
+        assert str(diagnostic.value).splitlines()[0] == "bad-close"
+        assert traces == [("close", decimal)]
+        """)
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        env={**os.environ, "POLARS_MAX_THREADS": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
@@ -842,3 +2090,268 @@ def test_native_ultimate_keeps_null_schema_and_invalid_input_error() -> None:
     query = frame.select(ti.uo(*computed, 1, 1, 1, talib=False))
     assert query.collect_schema() == {"UO_1_1_1": pl.Float64}
     _values(query.collect(engine="in-memory")["UO_1_1_1"], [None] * 3)
+
+
+@pytest.mark.parametrize("position", [0, 1, 2], ids=["high", "low", "close"])
+@pytest.mark.parametrize("layout", ["group_last", "window_last", "group_slice"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["ordinary", "wrapped"])
+@pytest.mark.parametrize("prime", [False, True], ids=["direct", "schema_first"])
+def test_willr_streaming_reduction_preserves_values(position: int, layout: str, wrapped: bool, prime: bool) -> None:
+    groups = [0] * 4 + [1] * 4
+    if wrapped:
+        frame = pl.DataFrame(
+            {
+                "g": groups,
+                "h": pl.Series([127, 10, 10, 127] * 2, dtype=pl.Int8),
+                "l": pl.Series([-128, 2, 2, -128] * 2, dtype=pl.Int8),
+                "c": pl.Series([Decimal("1.27")] * 8, dtype=pl.Decimal(20, 2)),
+            }
+        )
+    else:
+        frame = pl.DataFrame(
+            {
+                "g": groups,
+                "h": [10.0, 12.0, 11.0, 15.0] * 2,
+                "l": [8.0, 9.0, 7.0, 10.0] * 2,
+                "c": [9.0, 11.0, 9.0, 14.0] * 2,
+            }
+        )
+    # Materialize both rolling extrema independently so a wrapped integer subtraction
+    # or a grouped slice pushed into the rolling window cannot validate its own result.
+    peaks = frame["h"].to_list()
+    lows = frame["l"].to_list()
+    floors = [None if i % 4 == 0 else min(lows[i - 1 : i + 1]) for i in range(frame.height)]
+    widths = [None if floor is None else max(peaks[i - 1 : i + 1]) - floor for i, floor in enumerate(floors)]
+    with_width = frame.with_columns(
+        pl.Series("width", widths, dtype=pl.Int128 if wrapped else pl.Float64),
+        pl.Series("floor", floors, dtype=frame.schema["l"]),
+    )
+    reference = 100 * ((pl.col("c") - pl.col("floor")) / pl.col("width") - 1)
+    prices = [pl.col(name) for name in ("h", "l", "c")]
+    prices[position] = prices[position].shift(0)
+    indicator = ti.willr(*prices, length=2, talib=not Imports["talib"])
+
+    def query(data: pl.DataFrame, value: pl.Expr) -> pl.LazyFrame:
+        if layout == "window_last":
+            return data.lazy().select(value.last().over("g").alias("w"))
+        reduction = value.last() if layout == "group_last" else value.slice(1, 2)
+        return data.lazy().group_by("g", maintain_order=True).agg(reduction.alias("w"))
+
+    expected = query(with_width, reference)
+    actual = query(frame, indicator)
+    if prime:
+        assert actual.collect_schema() == expected.collect_schema()
+    observed = actual.collect(engine="streaming")
+    wanted = expected.collect(engine="streaming")
+    assert observed.schema == wanted.schema
+    assert observed.rows() == wanted.rows()
+
+
+@pytest.mark.parametrize("position", [0, 1, 2], ids=["high", "low", "close"])
+@pytest.mark.parametrize("layout", ["group_last", "window_last"])
+@pytest.mark.parametrize("prime", [False, True], ids=["direct", "schema_first"])
+def test_willr_streaming_reduction_preserves_caller_error(position: int, layout: str, prime: bool) -> None:
+    frame = pl.DataFrame({"g": [0, 0, 1, 1], "h": [3.0] * 4, "l": [1.0] * 4, "c": [2.0] * 4})
+
+    def fail(_price: pl.Series) -> pl.Series:
+        raise ValueError("caller price failed")
+
+    def observe(historical: bool) -> tuple[str, str, str]:
+        prices = [pl.col(name) for name in ("h", "l", "c")]
+        prices[position] = prices[position].map_batches(fail, return_dtype=pl.Float64)
+        value = (
+            _historical_willr_layout(*prices, 2)
+            if historical
+            else ti.willr(*prices, length=2, talib=not Imports["talib"])
+        )
+        phase = "schema" if prime else "collection"
+        try:
+            query = (
+                frame.lazy().select(value.last().over("g").alias("w"))
+                if layout == "window_last"
+                else frame.lazy().group_by("g", maintain_order=True).agg(value.last().alias("w"))
+            )
+            if prime:
+                query.collect_schema()
+            phase = "collection"
+            query.collect(engine="streaming")
+        except (ValueError, pl.exceptions.PolarsError) as exc:
+            return phase, type(exc).__name__, str(exc).splitlines()[0]
+        pytest.fail("expected the price callback to raise")
+
+    reference = observe(True)
+    assert reference == ("collection", "ValueError", "caller price failed")
+    assert observe(False) == reference
+
+
+@pytest.mark.parametrize("size", [0, 2], ids=["empty", "singleton_groups"])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_willr_streaming_reduction_retains_empty_or_singleton_group_slice(size: int, engine: str) -> None:
+    frame = pl.DataFrame(
+        {
+            "g": pl.Series([0, 1][:size], dtype=pl.Int64),
+            "h": pl.Series([127] * size, dtype=pl.Int8),
+            "l": pl.Series([-128] * size, dtype=pl.Int8),
+            "c": pl.Series([Decimal("1.27")] * size, dtype=pl.Decimal(20, 2)),
+            "width": pl.Series([None] * size, dtype=pl.Int128),
+        }
+    )
+    value = ti.willr(pl.col("h").shift(0), "l", "c", length=2, talib=False)
+    reference = 100 * ((pl.col("c") - pl.col("l").rolling_min(2)) / pl.col("width") - 1)
+
+    def query(expr: pl.Expr) -> pl.LazyFrame:
+        return frame.lazy().group_by("g", maintain_order=True).agg(expr.slice(1, 2).alias("w"))
+
+    actual = query(value)
+    expected = query(reference)
+    assert actual.collect_schema() == expected.collect_schema()
+    got = actual.collect(engine=engine)
+    want = expected.collect(engine=engine)
+    assert got.schema == want.schema and got.rows() == want.rows()
+
+
+@pytest.mark.parametrize("geometry", ["direct", "predicate", "alias", "dynamic", "rolling"])
+@pytest.mark.parametrize("group_price", ["high", "low", "close"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_willr_grouping_price_remains_available(geometry: str, group_price: str, wrapped: bool) -> None:
+    high_value, low_value = (127, -128) if wrapped else (12, 8)
+    frame = pl.DataFrame(
+        {
+            "high": pl.Series([high_value] * 4, dtype=pl.Int8 if wrapped else pl.Float64),
+            "low": pl.Series([low_value] * 4, dtype=pl.Int8 if wrapped else pl.Float64),
+            "close": pl.Series([Decimal("1.27")] * 4, dtype=pl.Decimal(20, 2)) if wrapped else [11.0] * 4,
+            "idx": [0, 1, 2, 3],
+            "partition": [0, 0, 0, 0],
+        }
+    )
+    high, low, close = map(pl.col, _NAMES)
+    public = ti.willr(high.alias("source_high"), low, close, 2, talib=False)
+    # The equal prices within each group give an independent exact width on every complete window.
+    exact_width = pl.when(low.rolling_min(2).is_not_null()).then(pl.lit(high_value - low_value, dtype=pl.Int16))
+    reference = 100 * ((close - low.rolling_min(2)) / exact_width - 1)
+
+    def query(value: pl.Expr) -> pl.LazyFrame:
+        data = frame.lazy()
+        if geometry == "dynamic":
+            return data.group_by_dynamic("idx", every="2i", group_by=group_price).agg(value.last().alias("w"))
+        if geometry == "rolling":
+            return data.rolling("idx", period="2i", group_by=group_price).agg(value.last().alias("w"))
+        key = pl.col(group_price)
+        if geometry == "predicate":
+            key = key.is_not_null()
+        elif geometry == "alias":
+            key = pl.col("partition").alias(group_price)
+        return data.group_by(key, maintain_order=True).agg(value.last().alias("w"))
+
+    assert query(public).collect_schema() == query(reference).collect_schema()
+    for engine in ("in-memory", "streaming"):
+        observed = query(public).collect(engine=engine)
+        expected = query(reference).collect(engine=engine)
+        assert observed.schema == expected.schema
+        assert observed.rows() == expected.rows()
+        assert expected["w"].drop_nulls().to_list()[-1] == (Decimal("-49.00") if wrapped else -25.0)
+
+
+@pytest.mark.parametrize("nested", ["array", "list", "list_array", "decimal"])
+@pytest.mark.parametrize("size", [0, 4])
+@pytest.mark.parametrize("computed", ["high", "close"])
+def test_willr_computed_nested_width_keeps_type_and_first_error(nested: str, size: int, computed: str) -> None:
+    if nested == "decimal":
+        high = pl.Series("high", [[Decimal("1.25"), None]] * size, dtype=pl.List(pl.Decimal(20, 2)))
+        low = pl.Series("low", [2] * size, dtype=pl.Int8)
+        close = pl.Series("close", [Decimal("1.25")] * size, dtype=pl.Decimal(20, 2))
+    else:
+        if nested == "list_array":
+            high = pl.Series("high", [[[1.25, None]]] * size, dtype=pl.List(pl.Array(pl.Float32, 2)))
+        else:
+            dtype = pl.Array(pl.Float32, 2) if nested == "array" else pl.List(pl.Float32)
+            high = pl.Series("high", [[1.25, None]] * size, dtype=dtype)
+        low, close = high.rename("low"), high.rename("close")
+    frame = pl.DataFrame([high, low, close, pl.Series("g", [0, 0, 1, 1][:size], dtype=pl.Int8)]).lazy()
+    prices = [pl.col(name).shift(0) if name == computed else pl.col(name) for name in _NAMES]
+    for layout in ("flat", "window", "group"):
+        _match_untouched_willr(frame, *prices, layout, competing_stream_errors=(nested != "decimal" and size > 0))
+
+
+def _excluded_willr_frame(domain: str, size: int) -> pl.LazyFrame:
+    if domain == "struct_high":
+        high = pl.Series("high", [[{"value": 1.0}]] * size, dtype=pl.List(pl.Struct({"value": pl.Float64})))
+        low = pl.Series("low", [1.0] * size, dtype=pl.Float64)
+        close = low.rename("close")
+    elif domain == "nested_high":
+        high = pl.Series("high", [[[1, 2]]] * size, dtype=pl.List(pl.Array(pl.Int8, 2)))
+        low = pl.Series("low", [1] * size, dtype=pl.Int8)
+        close = pl.Series("close", [Decimal("1.25")] * size, dtype=pl.Decimal(20, 2))
+    elif domain == "array_struct":
+        high = pl.Series(
+            "high", [[{"value": 1.0}, {"value": 2.0}]] * size, dtype=pl.Array(pl.Struct({"value": pl.Float32}), 2)
+        )
+        low, close = high.rename("low"), high.rename("close")
+    else:
+        high = (
+            pl.Series("high", [True] * size, dtype=pl.Boolean)
+            if domain == "bool_float"
+            else pl.Series("high", [None] * size, dtype=pl.Null)
+        )
+        low = high.rename("low")
+        close = (
+            pl.Series("close", [2.0] * size, dtype=pl.Float32)
+            if domain == "bool_float"
+            else pl.Series("close", [True] * size, dtype=pl.Boolean)
+        )
+    return pl.DataFrame([high, low, close, pl.Series("g", [0, 0, 1, 1][:size], dtype=pl.Int8)]).lazy()
+
+
+@pytest.mark.parametrize("computed", [False, True])
+@pytest.mark.parametrize("size", [0, 4])
+@pytest.mark.parametrize("domain", ["struct_high", "nested_high", "bool_float", "null_bool", "array_struct"])
+def test_willr_excluded_width_keeps_historical_quotient(domain: str, size: int, computed: bool) -> None:
+    data = _excluded_willr_frame(domain, size)
+    high = pl.col("high").shift(0) if computed else pl.col("high")
+    for layout in ("flat", "window", "group"):
+        if layout == "flat" and domain in ("null_bool", "array_struct"):
+            # Two invalid rolling siblings can race in a parallel streaming projection.
+            # The serial test below checks their exact first error on each fresh query.
+            continue
+        _match_untouched_willr(data, high, pl.col("low"), pl.col("close"), layout)
+
+
+def test_willr_flat_competing_excluded_extrema_match_serial_first_error() -> None:
+    program = textwrap.dedent("""
+        from itertools import product
+        import polars as pl
+        from tests.test_integer_ohlc_oscillators import _excluded_willr_frame, _match_untouched_willr
+
+        assert pl.thread_pool_size() == 1
+        for domain, size, computed in product(("null_bool", "array_struct"), (0, 4), (False, True)):
+            frame = _excluded_willr_frame(domain, size)
+            high = pl.col("high").shift(0) if computed else pl.col("high")
+            _match_untouched_willr(frame, high, pl.col("low"), pl.col("close"), "flat")
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        env={**os.environ, "POLARS_MAX_THREADS": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("domain", ["null_bool", "array_struct"])
+@pytest.mark.parametrize("invalid_price", ["high", "low"])
+def test_willr_isolated_invalid_extremum_keeps_parallel_diagnostic(domain: str, invalid_price: str) -> None:
+    data = _excluded_willr_frame(domain, 4)
+    high = pl.col("high") if invalid_price == "high" else pl.lit(3, pl.Int8)
+    low = pl.col("low") if invalid_price == "low" else pl.lit(1, pl.Int8)
+    _match_untouched_willr(data, high, low, pl.col("close"), "flat")
+
+
+@pytest.mark.parametrize("dtype", [pl.Float16, pl.Float32])
+@pytest.mark.parametrize("layout", ["flat", "window", "group"])
+def test_willr_string_width_preserves_original_division_diagnostic(
+    dtype: type[pl.Float16] | type[pl.Float32], layout: Literal["flat", "window", "group"]
+) -> None:
+    """Invalid mixed arithmetic keeps the original first operation and operand expressions."""
+    frame = pl.LazyFrame(schema={"high": pl.String, "low": pl.Boolean, "close": dtype, "g": pl.Int8})
+    _match_untouched_willr(frame, pl.col("high"), pl.col("low"), pl.col("close"), layout)

@@ -212,10 +212,15 @@ contribution, and a missing close can leave its pressure unavailable. A
 run in which both terms are zero resets each window as it fills. The
 native and TA-Lib routes retain their own gap and warmup behavior.
 
-Declared Decimal tuples keep their previous arithmetic. A computed
-expression can declare Decimal and collect as Float64 on Polars 1.41.1.
-The native fixed-width range overflow on mixed genuine Decimal WILLR
-inputs remains open, pending a separate Decimal precision policy.
+On the original Polars 1.41.1 endpoint, a computed expression could declare
+Decimal and collect as Float64. The mixed Decimal range overflow identified
+in November was subsequently corrected for native WILLR. When the close has
+Decimal dtype and the ordinary integer rolling extrema wrap on subtraction,
+WILLR obtains the width from their signed Int128 difference. It applies the
+original division and subtraction result types and then scales by 100. For
+example, a high of 127 and low of −128 in Int8 give width 255. A Decimal
+quotient keeps its native quantization on the supported runtime. An
+already representable width uses the historical calculation.
 
 | Study routing | Finite outer / field residuals after movement | Finite outer / field residuals after WILLR and UO |
 | --- | ---: | ---: |

@@ -28,15 +28,17 @@ uv run pytest tests/ -q --tb=short
 
 ## CI matrix
 
-The required test matrix has **12 environments**: Python **3.12 / 3.13 / 3.14**,
-Polars **1.41.1 / the exact version in uv.lock**, and **TA-Lib installed / absent**.
+The required matrix runs **12 jobs** across Python **3.12 / 3.13 / 3.14**,
+Polars **2.1.0 / the exact version in uv.lock**, and **TA-Lib installed / absent**.
+The floor and lock currently resolve to the same Polars release, giving six
+distinct runtime combinations across the two installation paths.
 The separate full-extras workflow tests all optional dependencies on each of the
 three Python versions with locked Polars. Both workflows run on development and
 main. Development must pass before merging into main.
 
 `UV_PYTHON` overrides the developer default in `.python-version`. The native jobs
 install locked test dependencies with TA-Lib excluded, then assert it is absent.
-The floor jobs replace locked Polars with exactly 1.41.1. Package metadata
+The floor jobs install exactly Polars 2.1.0. Package metadata
 excludes Polars 2.0.0. Tests use `uv run --no-sync` so uv does not silently restore the locked version or TA-Lib.
 Each job verifies its actual Python, Polars and TA-Lib selection before testing.
 
@@ -46,7 +48,7 @@ To test the compatibility floor locally in a separate environment:
 export UV_PROJECT_ENVIRONMENT=.venv-312
 export UV_PYTHON=3.12
 uv sync --locked --extra test --dev
-uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" "polars==1.41.1"
+uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" "polars==2.1.0"
 uv run --no-sync pytest tests/ -q --tb=short
 # Also exercise a genuinely TA-Lib-free environment:
 uv pip uninstall --python "$UV_PROJECT_ENVIRONMENT/bin/python" TA-Lib

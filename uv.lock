@@ -2066,7 +2066,7 @@ requires-dist = [
     { name = "numba", specifier = "==0.68.1" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "pandas", marker = "extra == 'test'", specifier = ">=3.0.3,<4" },
-    { name = "polars", specifier = ">=1.41.1,!=2.0.0,<3" },
+    { name = "polars", specifier = ">=2.1.0,<3" },
     { name = "polars-ti", extras = ["talib"], marker = "extra == 'test'" },
     { name = "polars-ti", extras = ["test", "talib"], marker = "extra == 'full'" },
     { name = "pytest", marker = "extra == 'test'", specifier = "~=9.0.2" },
