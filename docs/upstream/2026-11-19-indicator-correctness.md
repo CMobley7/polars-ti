@@ -565,3 +565,21 @@ high volatility and THERMO short report true even though the genuine
 average rounds to the same Float64 value as the observation. A falling
 pulse yields the corresponding THERMO long signal. Expression-valued SMC
 factors and narrow-price LINREG still compare with the real average.
+
+### November 25, 2026 — Native integer RMI with MIDPOINT
+
+For native MIDPOINT with a supported period above one and evaluated
+8–64-bit signed or unsigned integer prices, RMI uses exact lagged
+differences to score complete mixed-direction windows. The effective scale
+keeps the exact value of a built-in Python `int` or `bool`. It uses the
+binary64 value of a built-in Python `float`, NumPy `float64`, or
+`Fraction` scale. The score is the effective scale times the largest
+gain divided by the sum of the largest gain and largest loss magnitude,
+rounded once to binary64. The correction requires a finite, nonzero
+effective scale. Other accepted scalar types keep the historical
+calculation.
+
+For Int64 prices `[2**63 - 1, 0, 1]`, period 2, momentum 1 and scale 100,
+native RMI now returns two nulls followed by `0x1.9000000000000p-57`.
+Cancellation previously yielded zero. A period object accepted only
+through a custom `__index__` continues through the historical calculation.

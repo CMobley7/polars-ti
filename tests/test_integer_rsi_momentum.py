@@ -1,11 +1,16 @@
 """Exact integer changes in legacy RSI, momentum smoothers, and their consumers."""
 
 import math
+import subprocess
+import sys
 from decimal import Decimal
 from fractions import Fraction
+from pathlib import Path
+from typing import Never
 
 import numpy as np
 import polars as pl
+import polars.selectors as cs
 import pytest
 from numba.core.errors import TypingError
 
@@ -631,3 +636,318 @@ def test_alpha_trend_uses_exact_rsi_source_changes_and_preserves_atr_and_lag(req
         {"ALPHAT_14_1_50": trend, "ALPHATl_14_1_50_2": [_NAN, _NAN] + trend[:-2]},
         outer="ALPHAT_14_1_50",
     )
+
+
+@pytest.mark.parametrize("price_dtype", [pl.Int64, pl.UInt64])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_native_integer_midpoint_rmi_correctly_rounded_share(price_dtype: pl.DataType, engine: str) -> None:
+    prices = pl.Series("price", [2**63 - 1, 0, 1], dtype=price_dtype)
+    query = prices.to_frame().lazy().select(ti.rmi("price", 2, 1, scalar=100.0, mamode="MidPoint"))
+    schema = pl.Schema({"RMI_2_1": pl.Float64})
+    assert query.collect_schema() == schema
+    result = query.collect(engine=engine)
+    assert result.schema == schema
+    values = result.to_series().to_list()
+    if Imports["talib"]:
+        assert all(math.isnan(value) for value in values[:2])
+    else:
+        assert values[:2] == [None, None]
+    assert values[-1].hex() == float(Fraction(100, 2**63)).hex()
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize("scale", [math.ulp(0.0), -math.ulp(0.0), 2**64 + 1, 2**120 + 1, 2**127 - 1, -(2**127)])
+def test_native_midpoint_scale_rounds_once_in_streamed_groups(scale: int | float) -> None:
+    groups = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]
+    prices = [1, 0, 1, 2**63 - 1, 0, 1, 0, 1, 2, 2, 1, 0, 0, 0, 0]
+    frame = pl.DataFrame({"p": prices, "g": groups}).lazy()
+    price = (pl.col("p") + 0).alias("observed")
+    score = ti.rmi(price, 2, 1, scalar=scale, mamode="MidPoint")
+    mixed = [float(Fraction(scale) / divisor).hex() for divisor in (2, 2**63)]
+    expected = [*mixed, float(scale).hex(), (0.0).hex(), "nan"]
+    for engine in ("in-memory", "streaming"):
+        result = frame.group_by("g", maintain_order=True).agg(score.last()).collect(engine=engine)
+        assert result.schema == pl.Schema({"g": pl.Int64, "RMI_2_1": pl.Float64})
+        assert [value.hex() for value in result.to_series(-1)] == expected
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize(
+    ("prices", "scale", "expected"),
+    [
+        pytest.param([2**53 - 3, 0, 2**53 + 3], 1, "0x1.0000000000002p-1", id="ordinary"),
+        pytest.param([4096, 0, 1], (2**53 + 3) * 4097, "0x1.0000000000002p+53", id="wide"),
+        pytest.param([8193, 0, 1], (2**52 + 1) * 8194 + 4097, "0x1.0000000000002p+52", id="wide-left"),
+    ],
+)
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_native_midpoint_rounds_normal_halfway_scores_to_even(
+    prices: list[int], scale: int, expected: str, engine: str
+) -> None:
+    frame = pl.Series("price", prices, dtype=pl.Int64).to_frame().lazy()
+    score = ti.rmi("price", 2, 1, scalar=scale, mamode="midpoint")
+    result = frame.select(score).collect(engine=engine)
+
+    assert result.schema == pl.Schema({"RMI_2_1": pl.Float64})
+    assert result.to_series()[:2].to_list() == [None, None]
+    assert result.item(-1, 0).hex() == expected
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_native_midpoint_uses_the_effective_fraction_scale(engine: str) -> None:
+    frame = pl.LazyFrame({"price": [9, 0, 2]}, schema={"price": pl.Int64})
+    scale = Fraction(1, 3)
+    corrected = ti.rmi("price", 2, 1, scalar=scale, mamode="midpoint")
+    historical = ti.rmi("price", 2, 1, scalar=math.inf, mamode="midpoint")
+    result = frame.select(corrected.alias("effective"), historical.alias("nonfinite")).collect(engine=engine)
+
+    effective = float(Fraction(float(scale)) * Fraction(2, 11)).hex()
+    assert effective == "0x1.f07c1f07c1f07p-5"
+    assert float(scale * Fraction(2, 11)).hex() == "0x1.f07c1f07c1f08p-5"
+    assert result["effective"][:2].to_list() == [None, None]
+    assert result["effective"][-1].hex() == effective
+    assert result["nonfinite"][:2].to_list() == [None, None]
+    assert math.isnan(result["nonfinite"][-1])
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize("computed", [False, True])
+@pytest.mark.parametrize("text", [False, True], ids=["binary", "json"])
+def test_native_midpoint_serialized_expression_and_plan(computed: bool, text: bool) -> None:
+    import io
+
+    frame = pl.DataFrame({"price": [2**63 - 1, 0, 1]}).lazy()
+    price = pl.col("price")
+    if computed:
+        price = (price + 0).alias("observed")
+    expr = ti.rmi(price, 2, 1, mamode="midpoint")
+    query = frame.select(expr)
+    if text:
+        restored_expr = pl.Expr.deserialize(io.StringIO(expr.meta.serialize(format="json")), format="json")
+        restored_query = pl.LazyFrame.deserialize(io.StringIO(query.serialize(format="json")), format="json")
+    else:
+        restored_expr = pl.Expr.deserialize(io.BytesIO(expr.meta.serialize()), format="binary")
+        restored_query = pl.LazyFrame.deserialize(io.BytesIO(query.serialize()), format="binary")
+    for restored in (frame.select(restored_expr), restored_query):
+        values = restored.collect(engine="streaming").to_series().to_list()
+        assert values[:2] == [None, None]
+        assert values[2].hex() == float(Fraction(100, 2**63)).hex()
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+def test_native_midpoint_keeps_decimal_plan_for_integer_scale() -> None:
+    frame = pl.LazyFrame(schema={"price": pl.Decimal(20, 2)})
+    query = frame.select(ti.rmi("price", 3, 1, scalar=100, mamode="midpoint"))
+    assert query.collect_schema() == pl.Schema({"RMI_3_1": pl.Decimal(38, 2)})
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize("bits", [8, 16, 32, 64])
+@pytest.mark.parametrize("signed", [True, False], ids=["signed", "unsigned"])
+def test_native_midpoint_uses_exact_signed_changes_before_rolling(bits: int, signed: bool) -> None:
+    minimum = -(1 << (bits - 1)) if signed else 0
+    maximum = (1 << (bits - int(signed))) - 1
+    dtype = getattr(pl, ("Int" if signed else "UInt") + str(bits))
+    values = [maximum, minimum, minimum + 1, maximum, None, minimum, maximum, minimum + 1]
+    frame = pl.Series("price", values, dtype=dtype).to_frame().lazy()
+    expression = ti.rmi(pl.col("price").alias("observed"), 2, 1, mamode="midpoint")
+    wanted: list[str | None] = [None, None]
+    for first, second, last in zip(values, values[1:], values[2:], strict=False):
+        if first is None or second is None or last is None:
+            wanted.append(None)
+            continue
+        steps = (second - first, last - second)
+        gains = [max(step, 0) for step in steps]
+        losses = [max(-step, 0) for step in steps]
+        gain = min(gains) + max(gains)
+        loss = min(losses) + max(losses)
+        wanted.append(float(Fraction(100 * gain, gain + loss)).hex())
+    for engine in ("in-memory", "streaming"):
+        result = frame.select(expression).collect(engine=engine)
+        assert [value.hex() if value is not None else None for value in result.to_series()] == wanted
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+def test_native_midpoint_retains_stateful_window_conversions() -> None:
+    class Window:
+        def __init__(self) -> None:
+            self.count = 0
+
+        def __index__(self) -> int:
+            self.count += 1
+            if self.count == 17:
+                raise ValueError("window-17")
+            return 2
+
+        def __format__(self, format_spec: str) -> str:
+            return "2"
+
+    window = Window()
+    prices = pl.DataFrame({"price": [2**63 - 1, 0, 1]})
+    expression = ti.rmi("price", window, 1, mamode="midpoint")
+    assert window.count == 16
+    assert prices.lazy().select(expression).collect().to_series().to_list() == [None, None, 0.0]
+    assert window.count == 16
+    with pytest.raises(ValueError, match="window-17"):
+        ti.rmi("price", window, 1, mamode="midpoint")
+    assert window.count == 17
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize("matches", [0, 1, 2])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_native_midpoint_momentum_selector_arity(matches: int, engine: str) -> None:
+    names = ("missing", "lag_a", "lag_")
+    lag = cs.starts_with(names[matches]).first()
+    frame = pl.LazyFrame({"p": [2**63 - 1, 0, 1], "lag_a": [1] * 3, "lag_b": [1] * 3})
+
+    def project() -> pl.LazyFrame:
+        return frame.select(ti.rmi("p", 2, lag, mamode="midpoint"))
+
+    if matches == 2:
+        message = "DataType expression are not allowed to expand to more than 1 expression"
+        with pytest.raises(pl.exceptions.InvalidOperationError, match=message):
+            project().collect_schema()
+        with pytest.raises(pl.exceptions.InvalidOperationError, match=message):
+            project().collect(engine=engine)
+        return
+    expected = pl.Schema({f"RMI_2_{lag}": pl.Float64}) if matches else pl.Schema()
+    primed = project()
+    assert primed.collect_schema() == expected
+    for query in (project(), primed):
+        result = query.collect(engine=engine)
+        assert result.schema == expected
+        if matches:
+            assert result.to_series().to_list() == [None, None, float(Fraction(100, 2**63))]
+        else:
+            assert result.shape == (0, 0)
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+def test_native_midpoint_preserves_caller_expression_metadata() -> None:
+    class UnreadMeta(pl.Expr):
+        @property
+        def meta(self) -> Never:
+            raise AssertionError("the caller's metadata property was read")
+
+    close = UnreadMeta._from_pyexpr(pl.col("p")._pyexpr)
+    frame = pl.LazyFrame({"p": [2**63 - 1, 0, 1], "g": [0] * 3})
+    expr = ti.rmi(close, 2, 1, mamode="midpoint")
+    query = frame.group_by("g").agg(expr.last())
+    expected = pl.Schema({"g": pl.Int64, "RMI_2_1": pl.Float64})
+    assert query.collect_schema() == expected
+    for engine in ("in-memory", "streaming"):
+        result = query.collect(engine=engine)
+        assert result.schema == expected
+        assert result.row(0) == (0, float(Fraction(100, 2**63)))
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize(
+    ("dtype", "sample"),
+    [
+        (pl.Binary, b"x"),
+        (pl.Categorical, "x"),
+        (pl.Enum(["x"]), "x"),
+        (pl.Struct({"field": pl.Int64}), {"field": 1}),
+        (pl.Object, (1,)),
+    ],
+)
+def test_native_midpoint_boolean_scale_excluded_schema(
+    dtype: pl.DataType, sample: bytes | str | dict[str, int] | tuple[int]
+) -> None:
+    class HistoricalMode(str):
+        """The non-concrete mode preserves the original expression on this runtime."""
+
+    for rows in (0, 4):
+        frame = pl.DataFrame(
+            {"p": pl.Series([sample] * rows, dtype=dtype), "g": pl.Series([0] * rows, dtype=pl.Int8)}
+        ).lazy()
+        for layout in ("flat", "window", "shift", "last"):
+            expression = ti.rmi("p", 2, 1, scalar=True, mamode="midpoint", offset=int(layout == "shift"))
+            assert expression is not None
+            if layout == "last":
+                query = frame.group_by("g").agg(expression.last())
+            else:
+                query = frame.select(expression.over("g") if layout == "window" else expression)
+            assert query.collect_schema()["RMI_2_1"] == pl.Boolean
+            if rows == 0 and layout == "last":
+                historical = ti.rmi("p", 2, 1, scalar=True, mamode=HistoricalMode("midpoint"))
+                assert historical is not None
+                reference = frame.group_by("g").agg(historical.last())
+                try:
+                    old_empty = reference.collect(engine="streaming")
+                except (pl.exceptions.PolarsError, pl.exceptions.PanicException) as original:
+                    with pytest.raises(type(original)) as observed:
+                        query.collect(engine="streaming")
+                    assert str(observed.value).splitlines()[0] == str(original).splitlines()[0]
+                else:
+                    result = query.collect(engine="streaming")
+                    assert result.schema == old_empty.schema
+                    assert result.equals(old_empty)
+            elif rows == 0:
+                result = query.collect(engine="streaming")
+                assert result.schema == pl.Schema({"RMI_2_1": pl.Boolean})
+                assert result.shape == (0, 1)
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+def test_native_midpoint_portable_consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cloudpickle", None)
+    expr = ti.rmi((pl.col("p") + 0).alias("observed"), 2, 1, scalar=True, mamode="midpoint")
+    assert expr is not None
+    query = pl.LazyFrame({"p": [2**63 - 1, 0, 1]}).select(expr)
+    for fmt in ("binary", "json"):
+        expr.meta.serialize(tmp_path / f"expression.{fmt}", format=fmt)
+        query.serialize(tmp_path / f"query.{fmt}", format=fmt)
+    code = """
+import sys
+from pathlib import Path
+sys.modules["cloudpickle"] = sys.modules["polars_ti"] = None
+import polars as pl
+root = Path(sys.argv[1])
+for fmt in ("binary", "json"):
+    expr = pl.Expr.deserialize(root / f"expression.{fmt}", format=fmt)
+    frame = pl.LazyFrame({"p": [2**63-1, 0, 1]})
+    for query in (frame.select(expr), pl.LazyFrame.deserialize(root / f"query.{fmt}", format=fmt)):
+        assert query.collect_schema() == pl.Schema({"RMI_2_1": pl.Float64})
+        for engine in ("in-memory", "streaming"):
+            assert query.collect(engine=engine).to_series().to_list() == [None, None, 2.0**-63]
+"""
+    subprocess.run([sys.executable, "-P", "-c", code, str(tmp_path)], check=True)
+
+
+@pytest.mark.skipif(Imports["talib"], reason="requires native MIDPOINT smoothing")
+@pytest.mark.parametrize("failure", [None, "dtype", "batch"])
+def test_native_midpoint_caller_phases(failure: str | None) -> None:
+    frame = pl.LazyFrame({"p": [2**63 - 1, 0, 1]})
+    events: list[tuple[str, str]] = []
+
+    def resolve(expr: pl.Expr, dtype: pl.DataType) -> pl.Expr:
+        events.append(("dtype", str(dtype)))
+        if failure == "dtype":
+            raise ValueError("rmi caller dtype")
+        return expr
+
+    def batch(series: pl.Series) -> pl.Series:
+        events.append(("batch", str(series.dtype)))
+        if failure == "batch":
+            raise ValueError("rmi caller batch")
+        return series
+
+    price = pl.col("p").pipe_with_dtype(resolve).map_batches(batch, return_dtype=pl.Int64, is_elementwise=True)
+    query = frame.select(ti.rmi(price, 2, 1, scalar=True, mamode="midpoint"))
+    assert events == []
+    if failure == "dtype":
+        with pytest.raises(ValueError, match="rmi caller dtype"):
+            query.collect_schema()
+        return
+    assert query.collect_schema() == pl.Schema({"RMI_2_1": pl.Float64})
+    assert set(events) == {("dtype", "Int64")}
+    if failure == "batch":
+        with pytest.raises(ValueError, match="rmi caller batch"):
+            query.collect(engine="in-memory")
+    else:
+        assert query.collect(engine="in-memory").to_series().to_list() == [None, None, 2.0**-63]
+    assert set(events) == {("dtype", "Int64"), ("batch", "Int64")}

@@ -10,6 +10,7 @@ from polars_ti.maps import Imports
 from polars_ti.utils._integer_momentum import movement_average, price_changes, scaled_share
 from polars_ti.utils._movement import movement_result
 from polars_ti.utils._price import finite_observation
+from polars_ti.utils._rmi_midpoint import native_integer_midpoint_score
 from polars_ti.utils._validate import v_expr
 
 
@@ -63,7 +64,8 @@ def rmi(
 
     # RMI = scalar - (scalar / (1 + avg_gain / avg_loss))
     rs_expr = avg_gain_expr / avg_loss_expr
-    rmi_expr = scalar - (scalar / (1 + rs_expr))
+    historical_quotient = scalar / (1 + rs_expr)
+    rmi_expr = scalar - historical_quotient
     native_midpoint = isinstance(mamode, str) and mamode.lower() == "midpoint" and not (Imports["talib"] and length > 1)
     # A selector around native MIDPOINT's final subtraction would change
     # the Float32 materialization or the grouped and shifted evaluation.
@@ -77,6 +79,9 @@ def rmi(
         )
         stable = scaled_share(avg_gain_expr, avg_gain_expr + avg_loss_expr, scalar, positive)
         rmi_expr = movement_result(positive, stable, rmi_expr)
+
+    if native_midpoint and not Imports["talib"] and type(mamode) is str:
+        rmi_expr = native_integer_midpoint_score(exact, integral, historical_quotient, rmi_expr, length, scalar)
 
     if offset != 0:
         rmi_expr = rmi_expr.shift(offset)
