@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 import polars_ti as ti
 from polars_ti.maps import Imports
+from tests._talib_reference import flat_rsi_reference
 
 _NAN = math.nan
 _TINY = math.ulp(0.0)
@@ -77,7 +78,7 @@ def test_legacy_seed_flat_values_and_explicit_false_keep_positional_contract(req
     assert result.name == flat.name == "RSI_3"
     if requested and Imports["talib"]:
         _assert_values(result, _HAND_RSI)
-        _assert_values(flat, [_NAN] * 3 + [0.0] * 4)
+        _assert_values(flat, [_NAN] * 3 + [flat_rsi_reference()] * 4)
     else:
         _assert_values(result, [_NAN, 100.0, 400 / 7, 3500 / 41, 3500 / 41, 400 / 7, 100900 / 1219])
         _assert_values(flat, [_NAN] * 7)

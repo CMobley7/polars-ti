@@ -12,7 +12,8 @@ from numpy.typing import NDArray
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._derived_ma import _first_observed
 from polars_ti.utils._integer_momentum import movement_average, price_changes, scaled_share
-from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._price import c_price_array, legacy_float_array
+from polars_ti.utils._talib_lookback import c_unstable_bars, retained_c_updates
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 _PRICE_UNIT_SHIFT = 1074
@@ -132,13 +133,13 @@ def _wilder_expr(close: pl.Expr, length: int, scalar: float) -> pl.Expr:
 
 
 def _c_rsi_prices(source: pl.Series, length: int) -> NDArray[np.float64]:
-    from talib import RSI, get_unstable_period
+    from talib import RSI
 
     if source.is_empty() or source.dtype not in (pl.Int64, pl.UInt64):
-        return RSI(legacy_float_array(source), timeperiod=length)
+        return c_price_array(RSI, (legacy_float_array(source),), timeperiod=length)
 
     # The binding still owns sentinel, duration, and overflow validation.
-    RSI(np.empty(0, dtype=np.float64), timeperiod=length)
+    RSI(np.zeros(1, dtype=np.float64), timeperiod=length)
     period = int(length)
     if period == -(2**31):
         period = 14
@@ -146,17 +147,18 @@ def _c_rsi_prices(source: pl.Series, length: int) -> NDArray[np.float64]:
     prices: list[int | None] = source.to_list()
     start = _first_observed(prices)
     seed_end = start + period
-    publish = seed_end + get_unstable_period("RSI")
+    publish = seed_end + c_unstable_bars("RSI", period)
     output = np.full(len(prices), np.nan, dtype=np.float64)
     if publish >= len(prices):
         return output
 
+    neutral = 0.0 if retained_c_updates() else 50.0
     previous = prices[start]
     assert previous is not None
     gains = losses = 0
     for price in prices[start + 1 : seed_end + 1]:
         if price is None:
-            output[publish:] = 0.0
+            output[publish:] = neutral
             return output
         change = price - previous
         gains += max(change, 0)
@@ -170,8 +172,8 @@ def _c_rsi_prices(source: pl.Series, length: int) -> NDArray[np.float64]:
             price = prices[row]
             if price is None:
                 # A missing change poisons the C loss state. Its positive total
-                # test then emits positive zero for the remainder of the input.
-                output[max(row, publish) :] = 0.0
+                # test publishes the neutral score for the remaining rows.
+                output[max(row, publish) :] = neutral
                 break
             change = price - previous
             gain = (gain * (period - 1) + max(change, 0)) * inverse
@@ -179,7 +181,7 @@ def _c_rsi_prices(source: pl.Series, length: int) -> NDArray[np.float64]:
             previous = price
         if row >= publish:
             total = gain + loss
-            output[row] = 100.0 * (gain / total) if total > 0.0 else 0.0
+            output[row] = 100.0 * (gain / total) if total > 0.0 else neutral
     return output
 
 

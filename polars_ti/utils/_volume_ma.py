@@ -10,6 +10,7 @@ import polars as pl
 from polars_ti.ma import _PL_MA_FUNCS, ma
 from polars_ti.maps import Imports
 from polars_ti.utils._derived_ma import Terms, _first_observed, _integer_ema, integer_weighted_average
+from polars_ti.utils._talib_lookback import c_unstable_bars
 from polars_ti.utils._validate import v_talib
 from polars_ti.utils._volume import integral_dtype, unpack_terms, volume_types
 
@@ -93,9 +94,7 @@ def _exact_average(values: Terms, length: int, mode: str, accelerated: bool) -> 
         period = _effective_period(mode, length, accelerated)
     if mode == "ema":
         if accelerated:
-            import talib
-
-            unstable = talib.get_unstable_period("EMA")
+            unstable = c_unstable_bars("EMA", period)
         else:
             unstable = 0
         return _integer_ema(values, period, accelerated, unstable, first_price=False)

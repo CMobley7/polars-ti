@@ -25,6 +25,7 @@ from polars_ti.utils._derived_ma import (
     _weight_sums,
 )
 from polars_ti.utils._price import c_block_extrema, c_period
+from polars_ti.utils._talib_lookback import c_unstable_bars
 from polars_ti.utils._validate import v_talib
 from polars_ti.utils._volume import integer_magnitude, integral_dtype
 
@@ -156,7 +157,7 @@ def _ema_thresholds(
         import talib
 
         length = c_period(length, talib.EMA, 1)
-        unstable = talib.get_unstable_period("EMA")
+        unstable = c_unstable_bars("EMA", length)
         first_price = bool(talib.get_compatibility())
 
     means: list[float | None] = [nan] * len(values)

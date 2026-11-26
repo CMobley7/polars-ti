@@ -1,6 +1,5 @@
 """Exact deltas and direct seeds for legacy momentum indicators."""
 
-from fractions import Fraction
 from math import copysign, inf, isfinite, nan
 from numbers import Integral, Real
 from sys import float_info, maxsize, version_info
@@ -12,16 +11,22 @@ from numpy.typing import NDArray
 from polars_ti.maps import Imports
 from polars_ti.utils._derived_ma import _first_observed, _wide_average
 from polars_ti.utils._movement import movement_integer, movement_result
-from polars_ti.utils._price import integral_prices
+from polars_ti.utils._price import c_price_array, integral_prices
+from polars_ti.utils._talib_lookback import c_unstable_bars, retained_c_updates
 from polars_ti.utils._validate import v_pos_int, v_talib
 
 if version_info >= (3, 13):
     from math import fma as _fused_step
 else:
 
-    def _fused_step(delta: float, weight: float, state: float) -> float:
-        # Match the fused C recurrence on Python versions without math.fma.
-        return float(Fraction(delta) * Fraction(weight) + Fraction(state))
+    def _fused_step(left: float, right: float, addend: float) -> float:
+        # All three values come from finite integer changes or their smoothed
+        # state. Round their exact sum once on Python 3.12, which lacks math.fma.
+        left_num, left_den = left.as_integer_ratio()
+        right_num, right_den = right.as_integer_ratio()
+        add_num, add_den = addend.as_integer_ratio()
+        product_den = left_den * right_den
+        return (left_num * right_num * add_den + add_num * product_den) / (product_den * add_den)
 
 
 def integral_source(source: pl.Series) -> bool:
@@ -70,24 +75,31 @@ def _seeded_ema(values: list[int | None], length: int, use_talib: bool) -> pl.Se
             real[seed_end] = nan if None in seed else sum(value for value in seed if value is not None) / length
         return pl.Series(_ema_numba(real, length, False, False))
 
-    from talib import EMA, get_unstable_period
+    from talib import EMA
 
     if length > 100_000:
-        return pl.Series(EMA(real, timeperiod=length))
+        return pl.Series(c_price_array(EMA, (real,), timeperiod=length))
 
-    publish = seed_end + get_unstable_period("EMA")
+    publish = seed_end + c_unstable_bars("EMA", length)
     output = np.full(len(values), nan, dtype=np.float64)
     if publish >= len(values) or None in seed:
         return pl.Series(output)
 
     state = sum(value for value in seed if value is not None) / length
-    alpha = 2.0 / (length + 1)
+    retained = retained_c_updates()
+    beta = (length - 1) / (length + 1)
+    alpha = 2.0 / (length + 1) if retained else 1.0 - beta
+    if beta < 0.5:
+        beta = 1.0 - alpha
     for row in range(seed_end, len(values)):
         if row > seed_end:
             value = values[row]
             if value is None:
                 break
-            state = _fused_step(float(value) - state, alpha, state)
+            if retained:
+                state = _fused_step(float(value) - state, alpha, state)
+            else:
+                state = _fused_step(beta, state, alpha * float(value))
         if row >= publish:
             output[row] = state
     return pl.Series(output)

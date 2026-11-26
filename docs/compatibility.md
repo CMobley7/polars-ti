@@ -7,7 +7,7 @@
 | NumPy | 2.5.5 | 2.5.5 |
 | Numba | 0.68.1 | 0.68.1 |
 | SciPy | 1.18.1 | 1.18.1 |
-| TA-Lib (optional) | 0.8.0 | 0.8.0, with C 0.8.1 on the tested Linux wheels |
+| TA-Lib (optional) | 0.8.3.post1 | Python module 0.8.3, C 0.8.3 in the tested Linux wheels |
 
 Upgrading the development environment does not require users to adopt its exact
 Python or Polars version. `pyproject.toml` declares the supported range;
@@ -181,9 +181,13 @@ expression.
 
 ## Optional dependencies
 
-TA-Lib stays pinned to wrapper 0.8.0. Controlled comparisons with 0.8.1–0.8.3
-found changes in numeric output, missing-value masks, unstable-period output,
-and input validation. The 0.8.0 Linux wheels tested here load C 0.8.1.
+The optional extra installs TA-Lib 0.8.3.post1. On the tested CPython 3.12–3.14 manylinux x86-64 wheels, the module reports 0.8.3 and the extension statically links C 0.8.3. PyPI publishes wheels for this release. It has no source distribution, so an environment without a compatible wheel cannot automatically build the extra from PyPI. The tagged upstream source can use its pinned C source or a separately installed C library.
+
+Accelerated RSI now publishes 50 on a flat price run after warm-up. It also publishes 50 after an interior gap poisons the legacy C recurrence. A strategy that entered below 30 can therefore lose an entry it previously took. QQE and StochRSI consume the new RSI values. The optional Wilder mode and native RSI retain their existing behavior. The new EMA recurrence and directional indicators can change last bits. Setting TA-Lib's automatic stabilization changes the first published row according to the function and period. For length 3, the four- and eight-digit settings first publish EMA at rows 17 and 31, RSI at 33 and 60, and KAMA at 103 and 203, counting from zero on finite data.
+
+The direct Python binding now returns an empty result for empty arrays after argument conversion, before C validates the period range. Polars-TI preserves the selected C error for an invalid period on its explicit price-validation paths. This includes EMA, SMA, WMA, TRIMA, MIDPOINT and their matching ZLMA routes across wide and ordinary prices. Legacy KAMA, DEMA, TEMA, T3 and directly dispatched LINEARREG delegate the empty input to the installed wrapper. Such an empty result can therefore succeed at period 100001 even though one observed bar still raises the selected C error. ZLMA with an unrecognized MA name, including kama, resolves to EMA and keeps its period check. Accelerated MAVP now accepts min_period and max_period up to 10,000. Callers that require a longer accelerated window need the previous binding to reproduce it. SMA callers can explicitly request the native route with talib=False. Accelerated SMA/WMA/TRIMA PPO now returns zero once a formerly fractional slow window contains only zeros. The package continues to compute integer price changes before conversion on its exact wide-price routes.
+
+A core-only installation may retain the previously installed optional TA-Lib 0.8.0 wheel. With its C 0.8.1 library selected, wide RSI keeps the former zero score for flat or poisoned input, private seeded integer EMA keeps its former recurrence, and configured unstable periods remain fixed counts. Installing the current optional extra selects the new release.
 
 The locked full extras select pandas 3.1.1 and vectorbt 1.2.1. Vectorbt 1.2.1
 requires pandas >=3.0.3,<4. The core install remains pandas-free.

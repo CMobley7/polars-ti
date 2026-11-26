@@ -5,12 +5,11 @@
 from math import ceil, floor
 
 import polars as pl
-import numpy as np
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._price import legacy_float_array
-from polars_ti.utils._validate import v_expr
 from polars_ti.overlap.sma import nb_sma
+from polars_ti.utils._price import c_price_array, legacy_float_array
+from polars_ti.utils._validate import v_expr
 
 
 def trima(
@@ -59,7 +58,7 @@ def trima(
         if _use_talib:
             from talib import TRIMA as TALIB_TRIMA
 
-            result = TALIB_TRIMA(arr, timeperiod=_length)
+            result = c_price_array(TALIB_TRIMA, (arr,), timeperiod=_length)
         else:
             # Call nb_sma directly - NO Pandas!
             sma1 = nb_sma(arr, _first_window)

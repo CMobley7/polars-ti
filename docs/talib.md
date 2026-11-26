@@ -22,13 +22,12 @@ df.select(rsi("close", length=14, talib=False))   # native Polars/Numba path
 
 - `talib=True` (default) uses TA-Lib **when it is installed**; if TA-Lib is
   absent it transparently falls back to the native path.
-- `talib=False` forces the native path **and propagates that choice to every
-  sub-indicator** (ATR, EMA, RSI, CMO, …) the indicator uses internally.
+- `talib=False` selects the native route on indicators that accept the flag. Some composed indicators retain their existing internal EMA dispatch. With the binding installed, the ordered default Study showed last-bit differences in DSP, Bull Power, Bear Power and three Schaff Trend Cycle fields even when called with `talib=False`. A genuinely binding-absent environment reproduces the all-native comparison.
 
 At the study level the flag applies to all indicators at once:
 
 ```python
-df.ti.study(ti.AllStudy, talib=False)   # native everywhere
+df.ti.study(ti.AllStudy, talib=False)   # request native routes
 ```
 
 ## Design rule: native = pandas-ta, talib = TA-Lib

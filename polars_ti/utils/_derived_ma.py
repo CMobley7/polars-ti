@@ -11,6 +11,7 @@ import polars as pl
 from polars_ti.maps import Imports
 from polars_ti.utils._movement import movement_integer, movement_result
 from polars_ti.utils._price import c_period, c_rolling_midpoint, integral_prices, needs_wide_prices
+from polars_ti.utils._talib_lookback import c_unstable_bars
 from polars_ti.utils._validate import v_talib
 
 _EXACT_WIDE_MODES = {"sma", "midpoint", "ema", "wma", "swma", "trima"}
@@ -143,7 +144,7 @@ def _wide_average(values: Terms, length: int, mode: str, accelerated: bool) -> p
         c_kernel = getattr(talib, mode.upper())
         length = c_period(length, c_kernel, 1)
     if mode == "ema":
-        unstable = talib.get_unstable_period("EMA") if accelerated else 0
+        unstable = c_unstable_bars("EMA", length) if accelerated else 0
         first_price = bool(talib.get_compatibility()) if accelerated else False
         return _integer_ema(values, length, accelerated, unstable, first_price)
     if mode == "midpoint":

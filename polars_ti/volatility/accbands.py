@@ -106,9 +106,12 @@ def accbands(
                 effective = c_period(_length, ACCBANDS, 3, default=20)
                 upper, mid, lower = _accbands_c_exact(df, effective)
             else:
-                upper, mid, lower = ACCBANDS(
-                    *(legacy_float_array(column) for column in (high, low, close)), timeperiod=_length
-                )
+                highs, lows, closes = (legacy_float_array(column) for column in (high, low, close))
+                if df.is_empty():
+                    probe = np.zeros(1, dtype=np.float64)
+                    upper, mid, lower = (part[:0] for part in ACCBANDS(probe, probe, probe, timeperiod=_length))
+                else:
+                    upper, mid, lower = ACCBANDS(highs, lows, closes, timeperiod=_length)
 
             if _offset != 0:
                 lower = np.roll(lower, _offset)

@@ -1,10 +1,10 @@
 import numpy as np
 from numba import njit
 
-# -*- coding: utf-8 -*-
-
-from polars_ti.utils._rolling import binary_scale, compensated_add, rolling_extreme, rolling_sum
 from polars_ti.utils._price import legacy_float_array
+
+# -*- coding: utf-8 -*-
+from polars_ti.utils._rolling import binary_scale, compensated_add, rolling_extreme, rolling_sum
 
 
 @njit(cache=True)
@@ -33,6 +33,7 @@ def nb_sma(x, n):
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import c_price_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -60,7 +61,6 @@ def sma(
     Returns:
         pl.Expr: SMA expression for lazy evaluation
     """
-    import numpy as np
 
     from polars_ti.maps import Imports
     from polars_ti.utils import v_talib
@@ -81,7 +81,7 @@ def sma(
             from talib import SMA as TALIB_SMA
 
             arr = legacy_float_array(s)
-            result = TALIB_SMA(arr, timeperiod=_length)
+            result = c_price_array(TALIB_SMA, (arr,), timeperiod=_length)
             return pl.Series(result)
 
         sma_expr = close_expr.map_batches(compute_sma, return_dtype=pl.Float64)

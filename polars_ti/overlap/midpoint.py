@@ -5,7 +5,14 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
-from polars_ti.utils._price import c_period, c_rolling_midpoint, legacy_float_array, needs_wide_prices, price_average
+from polars_ti.utils._price import (
+    c_period,
+    c_price_array,
+    c_rolling_midpoint,
+    legacy_float_array,
+    needs_wide_prices,
+    price_average,
+)
 from polars_ti.utils._validate import v_expr
 
 
@@ -49,7 +56,7 @@ def midpoint(
                 effective = c_period(_length, TALIB_MIDPOINT, 1)
                 return c_rolling_midpoint(s.alias("price").to_frame(), "price", "price", effective)
             arr = legacy_float_array(s)
-            result = TALIB_MIDPOINT(arr, timeperiod=_length)
+            result = c_price_array(TALIB_MIDPOINT, (arr,), timeperiod=_length)
             return pl.Series(result)
 
         midpoint_expr = close_expr.map_batches(compute_midpoint, return_dtype=pl.Float64)

@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 import polars_ti as ti
 from polars_ti.ma import ma
 from polars_ti.maps import Imports
+from tests._talib_reference import flat_rsi_reference
 
 _NAN = math.nan
 _PRICES = [None, 1.0, 2.0, 4.0, 8.0, None, 16.0, 32.0, 64.0, 128.0, None, 3.0, None, 4.0, 8.0, 16.0, 32.0, None]
@@ -400,7 +401,7 @@ def test_c_restart_checks_periods_before_looking_for_finite_runs(
 
     close = pl.Series("close", prices, dtype=pl.Float64)
     with pytest.raises(Exception, match="TA_BAD_PARAM") as direct:
-        getattr(talib, name)(close.to_numpy(), timeperiod=100_001)
+        getattr(talib, name)(np.array([1.0]), timeperiod=100_001)
     with pytest.raises(type(direct.value), match="TA_BAD_PARAM"):
         close.to_frame().select(indicator("close", np.int32(100_001), gap_policy="restart"))
 
@@ -646,7 +647,8 @@ def test_dependent_macd_and_qqe_defaults_preserve_gap_masks_and_values(requested
         macd_masks = ["xxxxVxxxxxxxxxxxxx"] * 3
         qqe_masks = ["xxxxxVVVVVVVVVVVVV", "xxxxxVVVVVVVVVVVVV", "xxxxxxVVVVVVVVVVVV", "xxxxxxxxxxxxxxxxxx"]
         assert result.row(4)[:3] == pytest.approx((7 / 6, 11 / 12, 1 / 4))
-        assert result.row(9)[3:6] == pytest.approx((0.0, 50 / 81, 0.0))
+        expected_rsima = 50 / 81 if flat_rsi_reference() == 0 else 50 + 25 / 81
+        assert result.row(9)[3:6] == pytest.approx((0.0, expected_rsima, 0.0))
     else:
         macd_masks = ["xxxVVVVVVVVVVVVVVV", "xxxxVVVVVVVVVVVVVV", "xxxxVVVVVVVVVVVVVV"]
         qqe_masks = ["xxxVVVVVVVVVVVVVVV", "xxxVVVVVVVVVVVVVVV", "xxxxVVVVVVVVVxVVVV", "xxxxxxxxxxxxxVxxxx"]

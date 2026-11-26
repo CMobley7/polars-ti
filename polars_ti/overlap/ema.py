@@ -10,7 +10,7 @@ from sys import float_info
 import numpy as np
 import polars as pl
 from numba import njit
-from numpy import empty, float64, isnan, nan
+from numpy import empty, isnan, nan
 from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
@@ -21,7 +21,8 @@ from polars_ti.utils._gap_restart import (
     restart_requested,
     run_finite_spans,
 )
-from polars_ti.utils._price import c_period, legacy_float_array
+from polars_ti.utils._price import c_period, c_price_array, legacy_float_array
+from polars_ti.utils._talib_lookback import c_unstable_bars
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -251,9 +252,8 @@ def _restart_ema(close: pl.Expr, length: int, presma: bool, adjust: bool, use_ta
         values = batch.to_numpy() if adjust else legacy_float_array(batch)
         if use_talib:
             from talib import EMA as TALIB_EMA
-            from talib import get_unstable_period
 
-            minimum = length + get_unstable_period("EMA")
+            minimum = length + c_unstable_bars("EMA", length)
             result = run_finite_spans(values, minimum, lambda span: TALIB_EMA(span, timeperiod=length))
         elif adjust:
             result = run_finite_spans(
@@ -354,7 +354,7 @@ def ema(
             if _use_talib:
                 from talib import EMA as TALIB_EMA
 
-                result = TALIB_EMA(arr, timeperiod=_length)
+                result = c_price_array(TALIB_EMA, (arr,), timeperiod=_length)
             else:
                 result = _ema_numba(arr, _length, _presma, _adjust)
 

@@ -16,7 +16,14 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
-from polars_ti.utils._price import c_period, c_price_result, legacy_float_array, needs_wide_prices, price_difference
+from polars_ti.utils._price import (
+    c_period,
+    c_price_array,
+    c_price_result,
+    legacy_float_array,
+    needs_wide_prices,
+    price_difference,
+)
 from polars_ti.utils._validate import v_expr
 
 
@@ -61,7 +68,7 @@ def mom(
                 source = pl.col("price")
                 return c_price_result(s.alias("price").to_frame(), price_difference(source, source.shift(effective)))
             arr = legacy_float_array(s)
-            result = TALIB_MOM(arr, timeperiod=_length)
+            result = c_price_array(TALIB_MOM, (arr,), timeperiod=_length)
             return pl.Series(result)
 
         mom_expr = close_expr.map_batches(compute_mom, return_dtype=pl.Float64)

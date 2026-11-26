@@ -34,8 +34,6 @@ def test_legacy_kama_wide_conversion(dtype: pl.DataType, shape: str, route: str)
     if find_spec("talib") is not None and requested and (fast, slow) == (2, 30):
         import talib
 
-        assert talib.__version__ == "0.8.0"
-        assert talib.__ta_version__.split()[0] == b"0.8.1"
         expected = talib.KAMA(doubles, timeperiod=10)
     else:
         observed = np.flatnonzero(np.isfinite(doubles))

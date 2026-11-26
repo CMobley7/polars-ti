@@ -1,9 +1,9 @@
 from numba import njit
 
-# -*- coding: utf-8 -*-
-
-from polars_ti.utils._rolling import rolling_extreme, rolling_linear, scaled_window_linear
 from polars_ti.utils._price import legacy_float_array
+
+# -*- coding: utf-8 -*-
+from polars_ti.utils._rolling import rolling_extreme, rolling_linear, scaled_window_linear
 
 
 @njit(cache=True)
@@ -41,6 +41,7 @@ import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
+from polars_ti.utils._price import c_price_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -86,7 +87,7 @@ def wma(
         if _use_talib:
             from talib import WMA as TALIB_WMA
 
-            result = TALIB_WMA(arr, timeperiod=_length)
+            result = c_price_array(TALIB_WMA, (arr,), timeperiod=_length)
         else:
             # Use nb_wma directly - much faster than rolling_map!
             result = nb_wma(arr, _length, _asc, True)

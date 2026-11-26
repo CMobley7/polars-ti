@@ -49,8 +49,8 @@ dependencies = [
 
 [project.optional-dependencies]
 talib = [
-    # Newer wrappers change existing value, gap and validation behavior.
-    "TA-Lib==0.8.0",
+    # Qualify the wheel and its compiled core together when changing this pin.
+    "TA-Lib==0.8.3.post1",
 ]
 full = [
     "polars-ti[test,talib]",

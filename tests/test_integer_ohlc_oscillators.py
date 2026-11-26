@@ -1944,13 +1944,13 @@ def test_accelerated_binding_resolves_period_group_before_observation_availabili
 
     for period in (1, 100_001, 2**31):
         with pytest.raises(Exception) as direct:
-            talib.WILLR(*arrays, period)
+            talib.WILLR(*(np.ones(1),) * 3, period)
         with pytest.raises(type(direct.value)) as actual:
             frame.lazy().select(ti.willr(*_NAMES, period)).collect()
         assert str(actual.value).splitlines()[0] == str(direct.value)
     for periods in ((0, 1, 2), (100_001, 2, 2**31), (100_001, 2, 2)):
         with pytest.raises(Exception) as direct:
-            talib.ULTOSC(*arrays, *periods)
+            talib.ULTOSC(*(np.ones(1),) * 3, *periods)
         with pytest.raises(type(direct.value)) as actual:
             frame.lazy().select(ti.uo(*_NAMES, *periods)).collect()
         assert str(actual.value).splitlines()[0] == str(direct.value)

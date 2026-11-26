@@ -15,6 +15,7 @@ from polars_ti.utils._price import (
     c_block_extrema,
     c_first_row,
     c_period,
+    c_price_array,
     c_price_result,
     declared_decimal_prices,
     finite_observation,
@@ -104,13 +105,14 @@ def _c_willr(frame: pl.DataFrame, length: int) -> pl.Series:
     names = ("high", "low", "close")
     high, low, close = (frame[name] for name in names)
     if frame.is_empty() or not frame["exact"][0]:
-        return pl.Series(WILLR(*(legacy_float_array(price) for price in (high, low, close)), length))
+        arrays = tuple(legacy_float_array(price) for price in (high, low, close))
+        return pl.Series(c_price_array(WILLR, arrays, length))
 
     source = as_c_prices(frame, names, legacy_excluded_conversion=True)
     if isinstance(length, np.timedelta64):
         # Duration equality can bypass the binding's unit-dependent coercion.
-        empty = np.empty(0, dtype=np.float64)
-        WILLR(empty, empty, empty, length)
+        probe = np.zeros(1, dtype=np.float64)
+        WILLR(probe, probe, probe, length)
         length = int(length)
     period = c_period(length, WILLR, 3, default=14)
     start = c_first_row(source, *names)

@@ -6,7 +6,14 @@ import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.maps import Imports
-from polars_ti.utils._price import c_period, c_rolling_midpoint, legacy_float_array, needs_wide_prices, price_average
+from polars_ti.utils._price import (
+    c_period,
+    c_price_array,
+    c_rolling_midpoint,
+    legacy_float_array,
+    needs_wide_prices,
+    price_average,
+)
 from polars_ti.utils._validate import v_expr
 
 
@@ -46,7 +53,7 @@ def midprice(
                 effective = c_period(length, MIDPRICE, 2, default=14)
                 result = c_rolling_midpoint(frame, "h", "l", effective)
             else:
-                result = pl.Series(MIDPRICE(legacy_float_array(high), legacy_float_array(low), length))
+                result = pl.Series(c_price_array(MIDPRICE, (legacy_float_array(high), legacy_float_array(low)), length))
             return result.shift(offset, fill_value=float("nan")) if offset != 0 else result
 
         return (

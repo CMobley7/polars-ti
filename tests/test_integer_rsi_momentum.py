@@ -16,8 +16,9 @@ from numba.core.errors import TypingError
 
 import polars_ti as ti
 from polars_ti.maps import Imports
-from tests.test_integer_ohlc_oscillators import _values
+from tests._talib_reference import flat_rsi_reference
 from tests.test_indicator_price_consumers import PRICE_PATTERN, _frame
+from tests.test_integer_ohlc_oscillators import _values
 
 _NAN = math.nan
 _A = 2**63
@@ -106,7 +107,8 @@ def test_legacy_rsi_c_retains_prefix_gap_poisoning_and_unstable_skip(unstable: i
     import talib
 
     values = [None, 1, 2, 2, 1, None, 3, 2, 1]
-    expected = [_NAN] * 3 + [100.0, 100 / 3] + [0.0] * 4 if unstable == 0 else [_NAN] * 5 + [0.0] * 4
+    prefix = [_NAN] * 3 + [100.0, 100 / 3] if unstable == 0 else [_NAN] * 5
+    expected = prefix + [flat_rsi_reference()] * 4
     before = talib.get_unstable_period("RSI")
     try:
         talib.set_unstable_period("RSI", unstable)
@@ -485,11 +487,13 @@ def test_integer_rsi_and_tsi_keep_group_and_chunk_boundaries(drift: int, offset:
 def test_qqe_preserves_float_ingress_gap_updates_and_all_output_fields(offset: int, requested: bool) -> None:
     close = [10, 11, 9, None, 8, 10, 9, 11, 8]
     if requested and Imports["talib"]:
-        band = [-27.455555555555552, -16.66944444444444]
+        neutral = flat_rsi_reference()
+        band = [6529 / 180, 29999 / 720] if neutral == 50 else [-27.455555555555552, -16.66944444444444]
+        early_long = [0.0 if neutral == 50 else _NAN] * 4
         expected = {
-            "QQE_2_1_4.236": [_NAN, _NAN, 100 / 3] + [_NAN] * 4 + band,
-            "QQE_2_1_4.236_RSIMA": [_NAN, _NAN, 100 / 3] + [0.0] * 6,
-            "QQEl_2_1_4.236": [_NAN] * 7 + band,
+            "QQE_2_1_4.236": [_NAN, _NAN, 100 / 3] + early_long + band,
+            "QQE_2_1_4.236_RSIMA": [_NAN, _NAN, 100 / 3] + [neutral] * 6,
+            "QQEl_2_1_4.236": [_NAN] * 3 + early_long + band,
             "QQEs_2_1_4.236": [_NAN] * 9,
         }
     else:

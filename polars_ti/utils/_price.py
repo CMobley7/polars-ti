@@ -213,6 +213,21 @@ def c_price_average(
     return pl.Series(compute(*(legacy_float_array(price) for price in operands)))
 
 
+def c_price_array(
+    compute: Callable[..., NDArray[np.float64]],
+    arrays: tuple[NDArray[np.float64], ...],
+    *periods: int,
+    **named_periods: int,
+) -> NDArray[np.float64]:
+    """Preserve C parameter validation on an empty public price projection."""
+    if arrays[0].size:
+        return compute(*arrays, *periods, **named_periods)
+    # Python 0.8.3 returns immediately for zero rows. Use one finite bar so C
+    # owns range validation and Python still converts each parameter once.
+    probe = np.zeros(1, dtype=np.float64)
+    return compute(*(probe,) * len(arrays), *periods, **named_periods)[:0]
+
+
 def c_period(
     period: int,
     compute: Callable[..., NDArray[np.float64] | tuple[NDArray[np.float64], ...]],
@@ -228,9 +243,9 @@ def c_period(
             return int(period)
 
     # Delegate rejection and Python-wrapper coercion to the same backend on
-    # empty doubles. Every caller has a positive lookback for valid periods.
-    empty = np.empty(0, dtype=np.float64)
-    compute(*(empty,) * input_count, timeperiod=period)
+    # one finite bar. The wrapper returns early on empty arrays before C validation.
+    probe = np.zeros(1, dtype=np.float64)
+    compute(*(probe,) * input_count, timeperiod=period)
     effective = int(period)
     return default if effective == _C_DEFAULT_PERIOD and default is not None else effective
 

@@ -18,6 +18,7 @@ from polars_ti.utils._gap_restart import (
 from polars_ti.utils._prefix import FloatArray, run_after_prefix
 from polars_ti.utils._price import c_period, legacy_float_array
 from polars_ti.utils._rolling import rolling_sum
+from polars_ti.utils._talib_lookback import c_unstable_bars
 from polars_ti.utils._validate import v_expr
 
 
@@ -79,9 +80,8 @@ def _restart_kama(close: pl.Expr, length: int, fast: int, slow: int, use_talib: 
         values = batch.to_numpy().astype(np.float64)
         if use_talib:
             from talib import KAMA
-            from talib import get_unstable_period
 
-            minimum = (1 if length == 1 else length + 1) + get_unstable_period("KAMA")
+            minimum = (1 if length == 1 else length + 1) + c_unstable_bars("KAMA", length)
             result = run_finite_spans(values, minimum, lambda span: KAMA(span, timeperiod=length))
         else:
             result = run_finite_spans(values, length, lambda span: _kama_numba(span, length, fast, slow))

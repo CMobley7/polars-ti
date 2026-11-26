@@ -16,6 +16,7 @@ from polars_ti.utils._polars import POLARS_2
 from polars_ti.utils._price import (
     as_c_prices,
     c_first_row,
+    c_price_array,
     declared_decimal_prices,
     integral_prices,
     legacy_float_array,
@@ -209,8 +210,8 @@ def _c_periods(periods: Periods) -> list[int]:
         for period in periods
     ):
         # Validate as a group so conversion errors keep the binding's precedence.
-        empty = np.empty(0, dtype=np.float64)
-        ULTOSC(empty, empty, empty, *periods)
+        probe = np.zeros(1, dtype=np.float64)
+        ULTOSC(probe, probe, probe, *periods)
     return sorted(
         default if int(period) == _C_DEFAULT_PERIOD else int(period)
         for period, default in zip(periods, _C_PERIOD_DEFAULTS, strict=True)
@@ -222,7 +223,8 @@ def _c_uo(frame: pl.DataFrame, requested: Periods) -> pl.Series:
 
     high, low, close = (frame[name] for name in _OHLC_COLUMNS)
     if frame.is_empty() or not frame["exact"][0]:
-        return pl.Series(ULTOSC(*(legacy_float_array(price) for price in (high, low, close)), *requested))
+        arrays = tuple(legacy_float_array(price) for price in (high, low, close))
+        return pl.Series(c_price_array(ULTOSC, arrays, *requested))
 
     source = as_c_prices(frame, _OHLC_COLUMNS, legacy_excluded_conversion=True)
     periods = _c_periods(requested)
