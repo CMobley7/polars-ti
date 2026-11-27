@@ -868,7 +868,7 @@ def test_grouped_fields_preserve_computed_null_offsets(indicator: str, offset: i
         fields = ("thermo",)
     aggregate = frame.group_by("group", maintain_order=True).agg(expr)
     window = frame.select(expr.over("group"))
-    dtype = pl.Float64 if pl.__version__ == "1.41.1" else pl.Null
+    reference = frame.select(high.shift(offset).over("group").alias("expected"))
     for engine in ("in-memory", "auto", "streaming"):
         grouped = aggregate.collect(engine=engine)
         result = window.collect(engine=engine)
@@ -877,4 +877,6 @@ def test_grouped_fields_preserve_computed_null_offsets(indicator: str, offset: i
         window_fields = result.to_series().struct.unnest()
         assert_frame_equal(grouped_fields, window_fields, check_exact=True)
         for field in fields:
-            assert_series_equal(window_fields[field], pl.Series(field, [None] * 6, dtype=dtype))
+            expected = reference.collect(engine=engine).to_series()
+            assert expected.to_list() == [None] * 6
+            assert_series_equal(window_fields[field], expected.alias(field))

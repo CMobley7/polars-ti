@@ -41,11 +41,36 @@ release. They can keep their previous Polars-TI release and lock to continue
 using Polars 1.x. The examples below retain the historical endpoint versions
 where their behavior helps explain a migration.
 
-CI exercises both an exact minimum installation and a locked installation on
-Python 3.12, 3.13 and 3.14 with TA-Lib installed and absent. Both installation
-paths currently resolve Polars 2.1.0, so the 12 jobs cover six distinct
-Python, Polars and binding combinations. CI also checks locked full extras
-on each supported Python.
+CI tests Polars 2.1.0 and 2.2.0 on Python 3.12, 3.13 and 3.14, each
+with TA-Lib installed and absent. The 12 combinations check the imported
+Polars runtime and TA-Lib binding state. Locked full extras run on each Python.
+
+## Polars 2.2 query behavior
+
+Native AOBV RMA treats a falling price as a gap in its private UInt32 or
+UInt64 accumulation, including a fall with zero volume. With prices
+`[0, 1, 0, -1]` and UInt32 volumes `[9, 7, 9, 3]`, the public OBV
+levels are `[0, 7, -2, -5]` and the period-two RMA is
+`[0.0, 3.5, 3.5, 3.5]`. Untyped literals `2**63` and `2**64 - 1`
+resolve to UInt64 and collect with the same results as explicitly typed
+literals on both endpoints. For UInt128 volume, native OBV and AOBV retain
+the historical unsigned falling gap. Native BOP with a narrow integer body,
+integer scale and Float32 range retains one final rounding to Float32.
+
+Polars 2.2.0 plans a declared Null divided by a numeric literal with a
+concrete floating dtype. The resulting AOBV raw and extrema, EFI, HLC3,
+ROCP, and grouped SMC/THERMO fields follow their respective expression
+types. Computed-Null SMA BBANDS collects with the typed reference's values
+and masks in the auto and streaming engines. The Unknown/Int16 BBANDS
+boundary below still applies.
+
+On the six-row mixed-width THERMO fixture below, untyped Unknown-high
+with Int8 low collects on 2.2.0 with 3, 4, 8 and 24 workers. Raw THERMO
+is Int16 and the full struct matches in-memory. With 1 or 2 workers the
+same upstream partition mismatch persists. Unknown-low collects as Int8
+on 2.2.0 in the tested auto and streaming pools, including the two-worker
+case that previously panicked. Values, masks, offsets and flags agree with
+the independent movement and in-memory reference on this fixture.
 
 ## Polars 2.1 query behavior
 

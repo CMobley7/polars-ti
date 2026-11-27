@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from fractions import Fraction
+from hashlib import sha256
 from math import isnan, nan
 from typing import Literal
 
@@ -391,7 +392,7 @@ def test_aobv_uses_archived_native_128bit_volume_formula() -> None:
         .then(-1)
         .otherwise(0)
     )
-    original = pl.when(started).then(sign * amount).cum_sum().alias("OBV")
+    original = pl.when(started).then(sign.cast(pl.UInt128, strict=False) * amount).cum_sum().alias("OBV")
     raw = source.lazy().select(original)
     actual = source.lazy().select(ti.aobv("close", "volume", talib=False, fast=2, slow=3))
     for engine in ("in-memory", "streaming"):
@@ -448,10 +449,7 @@ def test_obv_compound_null_volume_retains_original_engine_dtype() -> None:
         assert computed.equals(expected)
 
 
-def _legacy_aobv(price: pl.Expr, volume: pl.Expr, mode: str) -> list[pl.Expr]:
-    from polars_ti.trend.long_run import long_run
-    from polars_ti.trend.short_run import short_run
-
+def _legacy_obv(price: pl.Expr, volume: pl.Expr) -> pl.Expr:
     started = (price.is_finite() & volume.is_finite()).fill_null(False).cum_max()
     change = price.diff()
     side = (
@@ -463,7 +461,14 @@ def _legacy_aobv(price: pl.Expr, volume: pl.Expr, mode: str) -> list[pl.Expr]:
         .then(-1)
         .otherwise(0)
     )
-    raw = pl.when(started).then(side * volume).cum_sum()
+    return pl.when(started).then(side * volume).cum_sum()
+
+
+def _legacy_aobv(price: pl.Expr, volume: pl.Expr, mode: str) -> list[pl.Expr]:
+    from polars_ti.trend.long_run import long_run
+    from polars_ti.trend.short_run import short_run
+
+    raw = _legacy_obv(price, volume)
     fast = ti.ma(mode, raw, 2, talib=False)
     slow = ti.ma(mode, raw, 3, talib=False)
     return [
@@ -936,7 +941,7 @@ def test_efi_null_midpoint_preserves_compound_projection_and_offsets(offset: int
     product = price.diff() * volume
     control = ti.ma("midpoint", product, 2, talib=False).shift(offset).alias("EFI_2")
     candidate = frame.select(ti.efi(price, volume, 2, mamode="midpoint", talib=False, offset=offset))
-    assert candidate.collect_schema() == {"EFI_2": pl.Null}
+    assert candidate.collect_schema() == frame.select(control).collect_schema()
     for engine in ("in-memory", "auto", "streaming"):
         if named and pl.__version__ == "1.44.2" and engine != "streaming":
             # The historical named projection rejects the in-memory rolling
@@ -1040,7 +1045,7 @@ def test_aobv_uint128_aggregate_observed_carrier(
             _values(column, expected)
         return
 
-    for expression in (fields[0], control, raw):
+    for expression in (fields[0], raw):
         _values(collect(expression).to_series(), levels)
     dtype_map = {
         "OBV": pl.UInt128,
@@ -1194,6 +1199,60 @@ def test_aobv_uint128_midpoint_restores_historical_signed_boundary(layout: str, 
         assert out["AOBV_LR_2"].to_list() == out["AOBV_SR_2"].to_list() == [0] * 6
 
 
+@pytest.mark.parametrize("price_state", ["dormant", "selected", "typed"])
+@pytest.mark.parametrize("layout", ["bare", "alias-price", "alias-volume"])
+@pytest.mark.parametrize("projection", ["raw", "full"])
+@pytest.mark.parametrize("terminal", ["schema", "in-memory", "streaming"])
+def test_uint128_midpoint_preserves_price_validation(
+    price_state: str, layout: str, projection: str, terminal: Literal["schema", "in-memory", "streaming"]
+) -> None:
+    """Retain the planning diagnostic and the unsigned falling-bar gaps."""
+    frame = _source([5, 4, 6, 2, 7, 8, 9, 10, 11], [9, 0, 7, 2, 10, 11, 13, 17, 19], pl.Int16, pl.UInt128).lazy()
+    if price_state != "typed":
+        frame = frame.with_columns(pl.Series("bad", [b"x"] * 9))
+        frame = frame.with_columns(
+            pl.when(pl.lit(price_state == "selected")).then(pl.col("bad") * 1).otherwise(pl.col("close")).alias("close")
+        )
+    assert frame.collect_schema()["close"] == (pl.Int16 if price_state == "typed" else pl.Unknown)
+
+    close, volume = pl.col("close"), pl.col("volume")
+    if layout == "alias-price":
+        close = close.alias("close")
+    if layout == "alias-volume":
+        volume = volume.alias("volume")
+    fields = ti.aobv(close, volume, fast=2, slow=3, mamode="midpoint", talib=False)
+    query = frame.select(fields[:1] if projection == "raw" else fields)
+    if price_state != "typed":
+        with pytest.raises(
+            pl.exceptions.InvalidOperationError,
+            match=r"^DataType expression is not allowed to instantiate to `unknown`",
+        ):
+            if terminal == "schema":
+                query.collect_schema()
+            else:
+                query.collect(engine=terminal)
+        return
+
+    expected = pl.DataFrame(
+        {
+            "OBV": [0, None, 7, None, 17, 28, 41, 58, 77],
+            "OBV_min_2": [None, None, None, None, None, 17, 28, 41, 58],
+            "OBV_max_2": [None, None, None, None, None, 28, 41, 58, 77],
+            "OBVm_2": [None, None, None, None, None, 22.5, 34.5, 49.5, 67.5],
+            "OBVm_3": [None, None, None, None, None, None, 29.0, 43.0, 59.0],
+            "AOBV_LR_2": [0] * 8 + [1],
+            "AOBV_SR_2": [0] * 9,
+        },
+        schema_overrides={"OBV": pl.UInt128, "OBV_min_2": pl.UInt128, "OBV_max_2": pl.UInt128},
+    )
+    if projection == "raw":
+        expected = expected.select("OBV")
+    if terminal == "schema":
+        assert query.collect_schema() == expected.schema
+    else:
+        assert_frame_equal(query.collect(engine=terminal), expected, check_exact=True)
+
+
 @pytest.mark.parametrize("dtype", [pl.Int128, pl.UInt128])
 def test_efi_spill_workaround_keeps_fully_observed_excluded_input(dtype: pl.DataType) -> None:
     frame = _source([10, 11, 12, 13], [100, 110, 120, 130], dtype, pl.UInt64).lazy()
@@ -1213,3 +1272,165 @@ def test_efi_spill_workaround_keeps_fully_observed_excluded_input(dtype: pl.Data
                 assert "not implemented" in str(error)
             else:
                 assert_series_equal(query.collect(engine=engine).to_series(), expected.alias("EFI_2"))
+
+
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_uint128_public_obv_negative_and_zero_falls(engine: str) -> None:
+    from polars_ti.volume.obv import _native_obv
+
+    amount = 2**125
+    frame = _source([1, 3, 2, 1, 4, 1], [1, amount, 3 * amount, 0, 2, 7], pl.Int8, pl.UInt128).lazy()
+    fields = ti.aobv("close", "volume", fast=2, slow=3, mamode="midpoint", talib=False)
+    expected = pl.Series("OBV", [0, amount, None, None, amount + 2, None], dtype=pl.UInt128)
+    steps = _native_obv(pl.col("close"), pl.col("volume"), exact_volume=False, widen_direction=True, steps_only=True)
+    expected_steps = pl.Series("step", [0, amount, None, None, 2, None], dtype=pl.UInt128)
+    assert_series_equal(frame.select(steps.alias("step")).collect(engine=engine).to_series(), expected_steps)
+    for expression in (ti.obv("close", "volume", talib=False), fields[0]):
+        assert_series_equal(frame.select(expression).collect(engine=engine).to_series(), expected, check_exact=True)
+    actual = frame.select(fields).collect(engine=engine)
+    assert_series_equal(actual["OBV"], expected, check_exact=True)
+    for name, control in (("OBV_min_2", expected.rolling_min(2)), ("OBV_max_2", expected.rolling_max(2))):
+        assert_series_equal(actual[name], control.alias(name), check_exact=True)
+
+
+@pytest.mark.parametrize("volume_type", [pl.UInt128, pl.Int64])
+def test_compound_obv_preserves_dtype_callback_order(volume_type: pl.DataType) -> None:
+    """Preserve caller evaluation and the first failure location in the native product."""
+    events: list[str] = []
+
+    def price(expr: pl.Expr, _dtype: pl.DataType) -> pl.Expr:
+        events.append("P")
+        return expr
+
+    def amount(expr: pl.Expr, _dtype: pl.DataType) -> pl.Expr:
+        events.append("V")
+        return expr
+
+    frame = _source([1, 3, 2, 4, 4, 2, 3], [3, 2, 0, 5, 7, 2, 8], volume_dtype=volume_type)
+    expr = ti.obv(pl.col("close").pipe_with_dtype(price), pl.col("volume").pipe_with_dtype(amount), talib=False)
+    query = frame.lazy().select(expr)
+    query.collect_schema()
+    # Both endpoint parents traverse this exact order, including all 44 invocations.
+    assert "".join(events) == "PVPVPPPPVVPPVPPPVPPVVPVVPVVPPVPPPVPPVVPVVPVV"
+    if volume_type == pl.UInt128:
+        reference = pl.Series("OBV", [0, 2, None, 7, 7, None, 15], dtype=pl.UInt128)
+    else:
+        reference = pl.Series("OBV", [0, 2, 2, 7, 7, 5, 13], dtype=pl.Int128)
+    for engine in ("in-memory", "streaming"):
+        assert_series_equal(query.collect(engine=engine).to_series(), reference)
+
+
+@pytest.mark.parametrize(
+    "mode,volume_type,expected_count,digest",
+    [
+        ("ema", pl.UInt128, 5220, "b46d5d4b25e07c85018b1004ea8c3594154cbef57e3ea3fda5a0fa68b58d42ab"),
+        ("ema", pl.Int64, 6864, "ae7a877974f6120e7264b06e4041f4fbb61ca000f2e336dcabf95c2890532aa4"),
+        ("midpoint", pl.UInt128, 9006, "69c80b922de9cebce2c71bceca5b468cdeb2d483a2bd980a7d802ec3d702f9bf"),
+        ("rma", pl.UInt128, 3924, "8b52faa9bea481f6d2f9beb18b15e432e85ae1c1e16c6b3649c7399de4d95c60"),
+        ("rma", pl.UInt64, 2976, "51b2cb24b564fa5345b5574e68a4f7ba39c79da130de2a1771e6dda3a571bfaa"),
+        ("rma", pl.Int64, 2976, "51b2cb24b564fa5345b5574e68a4f7ba39c79da130de2a1771e6dda3a571bfaa"),
+    ],
+)
+def test_compound_aobv_resolves_each_input_in_parent_order(
+    mode: str, volume_type: pl.DataType, expected_count: int, digest: str
+) -> None:
+    """Native mode and dtype selection preserve the complete parent resolver traversal."""
+
+    events: list[str] = []
+
+    def tagged(name: str) -> pl.Expr:
+        def observe(expr: pl.Expr, _dtype: pl.DataType) -> pl.Expr:
+            events.append(name)
+            return expr
+
+        return pl.col(name).pipe_with_dtype(observe)
+
+    frame = pl.LazyFrame({"p": [1, 3, 2, 4, 4, 2, 3], "v": pl.Series([3, 2, 0, 5, 7, 2, 8], dtype=volume_type)})
+    query = frame.select(ti.aobv(tagged("p"), tagged("v"), fast=2, slow=3, min_lookback=1, mamode=mode, talib=False))
+    query.collect_schema()
+    assert len(events) == expected_count
+    assert sha256("".join(events).encode()).hexdigest() == digest
+
+
+@pytest.mark.parametrize("volume_type", [pl.Int64, pl.UInt32, pl.UInt64])
+@pytest.mark.parametrize("mode", ["obv", "ema", "rma"])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_grouped_constant_obv_keeps_scalar_extent(volume_type: pl.DataType, mode: str, engine: str) -> None:
+    """Each literal pair seeds once per group, independent of the size of the group."""
+    frame = pl.LazyFrame({"g": [4, 1, 4, 3, 1, 1]})
+    price = pl.lit(11, dtype=pl.Int64)
+    amount = pl.lit(7, dtype=volume_type)
+    if mode == "obv":
+        actual = frame.group_by("g", maintain_order=True).agg(ti.obv(price, amount, talib=False)).collect(engine=engine)
+        assert actual.schema == {"g": pl.Int64, "OBV": pl.Int128}
+        assert actual.rows() == [(4, 0), (1, 0), (3, 0)]
+        return
+    fields = ti.aobv(price, amount, fast=2, slow=3, mamode=mode, talib=False)
+    actual = frame.group_by("g", maintain_order=True).agg(fields).collect(engine=engine)
+    assert actual.schema == {
+        "g": pl.Int64,
+        "OBV": pl.Int128,
+        "OBV_min_2": pl.Int128,
+        "OBV_max_2": pl.Int128,
+        f"OBV{mode[0]}_2": pl.List(pl.Float64),
+        f"OBV{mode[0]}_3": pl.List(pl.Float64),
+        "AOBV_LR_2": pl.List(pl.Int64),
+        "AOBV_SR_2": pl.List(pl.Int64),
+    }
+    assert actual.rows() == [(group, 0, None, None, [0.0], [0.0], [0], [0]) for group in (4, 1, 3)]
+
+
+@pytest.mark.parametrize("mode", ["obv", "ema", "rma"])
+@pytest.mark.parametrize("reduced", [False, True])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_empty_grouped_volume_scalars_keep_schema(mode: str, reduced: bool, engine: str) -> None:
+    """An empty group collection keeps its declared scalar and list fields."""
+    frame = pl.LazyFrame(schema={"g": pl.Int64, "close": pl.Int64, "volume": pl.UInt64})
+    price = pl.col("close").first() if reduced else pl.lit(11, dtype=pl.Int64)
+    amount = pl.col("volume").first() if reduced else pl.lit(7, dtype=pl.UInt64)
+    schema = pl.Schema({"g": pl.Int64, "OBV": pl.Int128})
+    if mode == "obv":
+        fields = [ti.obv(price, amount, talib=False)]
+    else:
+        fields = ti.aobv(price, amount, fast=2, slow=3, mamode=mode, talib=False)
+        schema.update(
+            {
+                "OBV_min_2": pl.Int128,
+                "OBV_max_2": pl.Int128,
+                f"OBV{mode[0]}_2": pl.List(pl.Float64),
+                f"OBV{mode[0]}_3": pl.List(pl.Float64),
+                "AOBV_LR_2": pl.List(pl.Int64),
+                "AOBV_SR_2": pl.List(pl.Int64),
+            }
+        )
+    query = frame.group_by("g", maintain_order=True).agg(fields)
+    assert query.collect_schema() == schema
+    assert_frame_equal(query.collect(engine=engine), pl.DataFrame(schema=schema))
+
+
+@pytest.mark.parametrize("mode", ["obv", "rma"])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_obv_window_preserves_series_and_scalar_extent(mode: str, engine: str) -> None:
+    """A one-row slice keeps its series extent while a reduction broadcasts per group."""
+    frame = pl.LazyFrame(
+        {"g": [2, 1, 2, 3, 1, 2, 2], "price": [11, 6, 15, 11, 3, 10, 13], "amount": [7, 2, 0, 4, 7, 1, 5]}
+    )
+
+    def window(price: pl.Expr) -> pl.LazyFrame:
+        fields = (
+            [ti.obv(price, "amount", talib=False)]
+            if mode == "obv"
+            else ti.aobv(price, "amount", fast=2, slow=3, mamode=mode, talib=False)
+        )
+        return frame.select(field.over("g") for field in fields)
+
+    actual = window(pl.col("price").first()).collect(engine=engine)
+    assert actual["OBV"].to_list() == [0] * 7
+    assert actual["OBV"].dtype == pl.Int128
+    if mode == "rma":
+        for name in ("OBV_min_2", "OBV_max_2"):
+            assert actual[name].to_list() == [None, None, 0, None, 0, 0, 0]
+        for name in ("OBVr_2", "OBVr_3", "AOBV_LR_2", "AOBV_SR_2"):
+            assert actual[name].to_list() == [0] * 7
+    with pytest.raises(pl.exceptions.ShapeError, match="shapes of .* are not suitable for .*zip_with.* operation"):
+        window(pl.col("price").head(1)).collect(engine=engine)

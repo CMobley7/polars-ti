@@ -21,7 +21,7 @@ from polars_ti.utils._volume import (
     volume_types,
 )
 from polars_ti.utils._volume_ma import _EXACT_MODES, _resolve_mode, uses_native_midpoint, volume_average
-from polars_ti.volume.obv import _c_obv, _native_obv, obv
+from polars_ti.volume.obv import _SIGNED_UINT128_PRODUCT, _c_obv, _native_obv, obv
 
 
 def aobv(
@@ -156,11 +156,18 @@ def aobv(
         if POLARS_21:
             # Reuse the signed steps across dtype planning calls.
             signed_volume = _native_obv(close_expr, volume_expr, direct_cast=True, steps_only=True)
+            # Bare references can also resolve to Unknown and need the original close dtype validation.
+            unsigned_volume = (
+                _native_obv(close_expr, volume_expr, direct_cast=True, steps_only=True, unsigned_steps=True)
+                if _SIGNED_UINT128_PRODUCT
+                else None
+            )
 
         def midpoint_levels(operands: list[tuple[pl.Expr, pl.DataType]], *, signed: bool = False) -> pl.Expr:
             (price, _), (volume, amount_type) = operands
             ready = (price.is_finite() & volume.is_finite()).fill_null(False).cum_max()
-            raw = pl.when(ready).then(signed_volume).cum_sum().alias("OBV")
+            steps = unsigned_volume if amount_type == pl.UInt128 and unsigned_volume is not None else signed_volume
+            raw = pl.when(ready).then(steps).cum_sum().alias("OBV")
             if amount_type == pl.UInt128:
                 raw = raw.cast(pl.UInt128)
                 if signed:
@@ -223,6 +230,9 @@ def aobv(
                 volume_expr,
                 exact_volume=False,
                 widen_direction=not exact_mode and resolved == "rma",
+                # The compound UInt128 projection takes historical_raw. Keep
+                # the masked exact-mode branch's original validation graph.
+                restore_uint128=not exact_mode or (close_expr.meta.is_column() and volume_expr.meta.is_column()),
                 stable_cumulative_dtype=True,
             )
             historical_raw = _native_obv(

@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from hashlib import sha256
 
 import polars as pl
 import pytest
@@ -48,7 +49,8 @@ def test_native_sma_bbands_retains_typed_alternatives_and_engine_diagnostics(eng
             frame.select(projection(typed).alias("result")).collect(engine=engine), reference, check_exact=True
         )
         original = frame.select(projection(price).alias("result"))
-        if POLARS_21 and engine != "in-memory":
+        unresolved = frame.select(price).collect_schema().dtypes()[0] in (pl.Unknown, pl.Null)
+        if POLARS_21 and engine != "in-memory" and unresolved:
             observed = "Float64" if computed_null else "Int16"
             with pytest.raises(
                 pl.exceptions.SchemaError, match=f"type {observed} is incompatible with expected type Null"
@@ -166,6 +168,10 @@ def _check_flat_mixed_width_thermo(
         high_lag = gather(high, 1) if unknown_high else high.shift(1)
         low_lag = low.shift(1) if unknown_high else gather(low, 1)
         high_move, low_move = (high - high_lag).abs(), (low_lag - low).abs()
+        if unknown_high:
+            # An independent positional gather materializes the comparator with its
+            # input extent while retaining the endpoint's partition boundary.
+            high_move = gather(high_move, 0)
         movement = pl.when(high_move < low_move).then(low_move).otherwise(high_move)
         control = frame.select((gather(movement, offset) if offset else movement).alias("thermo"))
         assert control.collect_schema() == raw.collect_schema()
@@ -179,11 +185,17 @@ def _check_flat_mixed_width_thermo(
                 with pytest.raises(pl.exceptions.PanicException, match=mismatch):
                     query.collect(engine=engine)
         else:
-            assert expected_workers != 2
-            assert expected.schema["thermo"] == pl.Int16
+            if expected_workers == 2:
+                assert not unknown_high and expected.schema["thermo"] == pl.Int8
+            if unknown_high:
+                assert expected.schema["thermo"] == pl.Int16
+            elif expected.schema["thermo"] == pl.Int8:
+                assert_frame_equal(expected, historical_raw, check_exact=True)
+            else:
+                assert expected.schema["thermo"] == pl.Int16
             assert expected["thermo"].to_list() == shifted
             assert_frame_equal(raw.collect(engine=engine), expected, check_exact=True)
-            published = historical_full.unnest("result").with_columns(pl.col("thermo").cast(pl.Int16))
+            published = historical_full.unnest("result").with_columns(pl.col("thermo").cast(expected.schema["thermo"]))
             assert_frame_equal(full.collect(engine=engine).unnest("result"), published, check_exact=True)
     elif engine == "streaming":
         for query in (full, raw):
@@ -216,3 +228,72 @@ for engine, unknown_high, offset in product(("auto", "streaming"), (True, False)
     check(engine, unknown_high, offset, expected_workers=workers)
 """
     subprocess.run([sys.executable, "-c", program, __file__, str(workers or "")], env=env, check=True)
+
+
+def test_unknown_high_thermo_preserves_four_worker_streaming() -> None:
+    program = """
+import runpy
+import sys
+import polars as pl
+from polars.testing import assert_frame_equal
+import polars_ti as ti
+frame = runpy.run_path(sys.argv[1])["_prices"]()
+assert pl.thread_pool_size() == 4
+for offset in (-1, 0, 1):
+    field = ti.thermo("high", "low", length=2, offset=offset, talib=False)
+    q = frame.select(field.alias("result"))
+    ctrl = q.collect(engine="in-memory").unnest("result")
+    raw = [None, 4, 8, 10, 5, 6]
+    assert ctrl["thermo"].dtype == pl.Int16
+    assert ctrl["thermo"].to_list() == [raw[i-offset] if 0<=i-offset<len(raw) else None for i in range(len(raw))]
+    assert q.collect_schema()["result"].fields[0] == pl.Field("thermo", pl.Unknown)
+    for engine in ("auto", "streaming"):
+        assert_frame_equal(q.collect(engine=engine).unnest("result"), ctrl, check_exact=True)
+        assert_frame_equal(frame.select(field.struct.field("thermo")).collect(engine=engine), ctrl.select("thermo"), check_exact=True)
+"""
+    subprocess.run([sys.executable, "-c", program, __file__], env={**os.environ, "POLARS_MAX_THREADS": "4"}, check=True)
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+@pytest.mark.parametrize("terminal", ["schema", "in-memory", "streaming"])
+def test_thermo_preserves_caller_dtype_traversal(unknown: bool, terminal: str) -> None:
+    """Resolve each caller input in the historical order, including late rejection boundaries."""
+    events: list[str] = []
+    limit, digest = (
+        (364, "8cf77c47263471b549273b2b7816e893f0c9554925bcf59ffa68314ca1d2a333")
+        if unknown
+        else (2044, "34e7347867cbfbf3ad8cb8bb6e3c5b3c1a31dfac2e9c4d79627656a5730f96d8")
+    )
+
+    def high(expr: pl.Expr, dtype: pl.DataType) -> pl.Expr:
+        assert dtype == (pl.Unknown if unknown else pl.Int16)
+        events.append("H")
+        if len(events) > limit:
+            raise ValueError("unexpected high resolution")
+        return expr
+
+    def low(expr: pl.Expr, dtype: pl.DataType) -> pl.Expr:
+        assert dtype == pl.Int8
+        events.append("L")
+        if len(events) > limit:
+            raise ValueError("unexpected low resolution")
+        return expr
+
+    name = "high" if unknown else "p"
+    query = _prices().select(
+        ti.thermo(pl.col(name).pipe_with_dtype(high), pl.col("low").pipe_with_dtype(low), length=2, talib=False)
+    )
+    base = _prices().select(ti.thermo(name, "low", length=2, talib=False))
+    if terminal == "schema":
+        assert query.collect_schema() == base.collect_schema()
+    else:
+        try:
+            expected = base.collect(engine=terminal)
+        except pl.exceptions.PanicException as error:
+            with pytest.raises(pl.exceptions.PanicException) as observed:
+                query.collect(engine=terminal)
+            assert str(observed.value).splitlines()[0] == str(error).splitlines()[0]
+        else:
+            assert_frame_equal(query.collect(engine=terminal), expected)
+    assert len(events) == limit
+    assert sha256("".join(events).encode()).hexdigest() == digest

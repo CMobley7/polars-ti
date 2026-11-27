@@ -11,6 +11,7 @@ import polars_ti as ti
 from polars_ti.maps import Imports
 from polars_ti.utils._movement import direction
 from polars_ti.utils._polars import POLARS_2, POLARS_21
+from tests.test_integer_volume_accumulators import _legacy_obv
 
 ENGINES = ("in-memory", "auto", "streaming")
 
@@ -85,18 +86,38 @@ def test_aobv_midpoint_flags_follow_emitted_averages(engine: str, dtype: type[pl
     if layout == "grouped":
         query = frame.group_by("g", maintain_order=True).agg(fields)
         if dtype == pl.UInt128:
-            # The parent and both compatibility snapshots hit the same Polars
-            # intermediate list carrier mismatch on this wide-group witness.
-            with pytest.raises(pl.exceptions.PanicException, match=r"Expected list\[i64\], got u128"):
-                query.collect(engine=engine)
-            return
+            legacy = _legacy_obv(pl.col("c"), pl.col("v"))
+            try:
+                frame.group_by("g", maintain_order=True).agg(legacy).collect(engine=engine)
+            except pl.exceptions.PanicException as exc:
+                assert "Expected list[i64], got u128" in str(exc)
+                with pytest.raises(pl.exceptions.PanicException, match=r"Expected list\[i64\], got u128"):
+                    query.collect(engine=engine)
+                return
         result = query.collect(engine=engine)
         chunks = [group.select(column_names).explode(column_names) for group in result.iter_slices(1)]
     elif layout == "broadcast":
         chunks = [frame.with_columns(fields).select(column_names).collect(engine=engine)]
     else:
         chunks = [frame.select(fields).collect(engine=engine)]
-    for chunk in chunks:
+    for group_index, chunk in enumerate(chunks):
+        if dtype == pl.UInt128 and layout == "grouped":
+            start = group_index * 12
+            prices = close[start : start + 12]
+            amounts = volume[start : start + 12]
+            total = 0
+            levels: list[int | None] = [total]
+            for prior, price, amount in zip(prices, prices[1:], amounts[1:]):
+                if prior is not None and price is not None and price < prior:
+                    levels.append(None)
+                    continue
+                if prior is not None and price is not None and price > prior:
+                    total = (total + amount) % (2**128)
+                levels.append(total)
+            assert chunk[column_names[0]].dtype == pl.UInt128
+            assert chunk[column_names[0]].to_list() == levels
+            flat = frame.filter(pl.col("g") == group_index).select(fields).collect(engine="in-memory")
+            assert chunk.schema == flat.schema and chunk.equals(flat)
         assert chunk.select(column_names[-2:]).rows() == flags_from_averages(
             chunk[column_names[3]], chunk[column_names[4]], 1
         )

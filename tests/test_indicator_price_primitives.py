@@ -142,8 +142,10 @@ def test_float_arithmetic_and_typed_nulls(dtype: pl.DataType) -> None:
     result = query.collect()
     assert result.schema["HLC3"] == query.collect_schema()["HLC3"] == dtype
     assert result.schema["WCP"] == query.collect_schema()["WCP"] == dtype
-    assert query.collect_schema()["missing"] == pl.Null
-    assert result.schema["missing"] in (pl.Null, pl.Float64)
+    missing = pl.col("missing")
+    control = frame.lazy().select(((missing + missing + missing) / 3).alias("missing"))
+    assert query.collect_schema()["missing"] == control.collect_schema()["missing"]
+    assert result.schema["missing"] == control.collect().schema["missing"]
     assert result["HLC3"].equals(frame.select(((high + low + close) / 3).alias("HLC3"))["HLC3"])
     assert result["WCP"].equals(frame.select(((high + low + 2 * close) / 4).alias("WCP"))["WCP"])
     assert result["missing"].to_list() == [None] * 3
@@ -851,3 +853,105 @@ def test_r4_boolean_boundary_retains_legacy_width_and_widens_the_eligible_prefix
         assert result.schema == pl.Schema({name: pl.Float64})
         assert result[name].is_null().to_list() == [False]
         assert result[name].to_list() == [corrected]
+
+
+@pytest.mark.parametrize("scale", [-65795, 65795])
+def test_bop_float32_range_rounds_nonrepresentable_quotient(scale: int) -> None:
+    frame = pl.LazyFrame(
+        {
+            "o": pl.Series([-128, 127, None], dtype=pl.Int8),
+            "c": pl.Series([127, -128, None], dtype=pl.Int8),
+            "h": pl.Series([301] * 3, dtype=pl.Float32),
+            "l": pl.Series([0] * 3, dtype=pl.Float32),
+        }
+    )
+    value = float(Fraction(255 * scale, 301))
+    expected = pl.Series("BOP", [value, -value, None], dtype=pl.Float32)
+    assert expected[0] != value
+    output = frame.select(ti.bop("o", "h", "l", "c", scalar=scale, talib=False))
+    assert output.collect_schema() == {"BOP": pl.Float32}
+    for engine in ("in-memory", "streaming"):
+        result = output.collect(engine=engine).to_series()
+        assert result.dtype == expected.dtype
+        assert result.to_list() == expected.to_list()
+
+
+@pytest.mark.parametrize("open_type,close_type", [(pl.UInt16, pl.UInt16), (pl.UInt8, pl.UInt16), (pl.UInt16, pl.UInt8)])
+@pytest.mark.parametrize("scale", [-129, -128, -127, -2, -1, 0, 1, 127, 128])
+def test_unsigned_bop_float32_scale_boundaries(open_type: pl.DataType, close_type: pl.DataType, scale: int) -> None:
+    """The Float32 range fixes the final rounding across negative integer scale boundaries."""
+    frame = pl.LazyFrame(
+        {
+            "o": pl.Series([11, 15, None], dtype=open_type),
+            "c": pl.Series([15, 11, 15], dtype=close_type),
+            "h": pl.Series([301] * 3, dtype=pl.Float32),
+            "l": pl.Series([0] * 3, dtype=pl.Float32),
+        }
+    )
+    value = float(Fraction(4 * scale, 301))
+    expected = pl.Series("BOP", [value, -value, None], dtype=pl.Float32)
+    query = frame.select(ti.bop("o", "h", "l", "c", scalar=scale, talib=False))
+    assert query.collect_schema() == {"BOP": pl.Float32}
+    for engine in ("in-memory", "streaming"):
+        actual = query.collect(engine=engine).to_series()
+        assert actual.dtype == expected.dtype
+        assert actual.to_list() == expected.to_list()
+
+
+@pytest.mark.parametrize("body_type", [pl.Int16, pl.UInt16, pl.Float32, pl.Float64])
+@pytest.mark.parametrize("scale", [65795, -128, 1])
+def test_bop_scale_preserves_compound_callback_order(body_type: pl.DataType, scale: int) -> None:
+    """Keep scale inference from re-evaluating caller input callbacks."""
+    frame = pl.LazyFrame(
+        {
+            "o": pl.Series([11], dtype=body_type),
+            "c": pl.Series([15], dtype=body_type),
+            "h": pl.Series([301], dtype=pl.Float32),
+            "l": pl.Series([0], dtype=pl.Float32),
+        }
+    )
+    events: list[str] = []
+
+    def operand(name: str) -> pl.Expr:
+        def observe(expr: pl.Expr, _dtype: pl.DataType) -> pl.Expr:
+            events.append(name)
+            return expr
+
+        return pl.col(name).pipe_with_dtype(observe)
+
+    query = frame.select(ti.bop(*(operand(name) for name in "ohlc"), scalar=scale, talib=False))
+    expected = (
+        "hlcohlhlcohlhlcohlhlhlcohlcohlcohlcohlcohlcohlcohlcohlhlcohl"
+        "cohlcohlcohlhlcohlcohlcohlcohlcohlcohlcohlcohlhlcohlcohlcohlcohl"
+    )
+    for engine in (None, "in-memory", "streaming"):
+        events.clear()
+        if engine is None:
+            query.collect_schema()
+        else:
+            query.collect(engine=engine)
+        assert "".join(events) == expected
+
+
+@pytest.mark.parametrize("computed", [False, True])
+@pytest.mark.parametrize("range_type", [pl.Float32, pl.Float64])
+@pytest.mark.parametrize("scale", [-1, 1, 128, 65795])
+def test_bop_declared_null_body_preserves_float_range(scale: int, range_type: pl.DataType, computed: bool) -> None:
+    """A scaled pair of declared Null operands retains the floating range's carrier."""
+    frame = pl.LazyFrame(
+        {
+            "o": pl.Series([None, None], dtype=pl.Null),
+            "c": pl.Series([None, None], dtype=pl.Null),
+            "h": pl.Series([301, 301], dtype=range_type),
+            "l": pl.Series([0, 0], dtype=range_type),
+        }
+    )
+    opened, closed = pl.col("o"), pl.col("c")
+    if computed:
+        opened, closed = opened.shift(1), closed.shift(-1)
+    query = frame.select(ti.bop(opened, "h", "l", closed, scalar=scale, talib=False))
+    assert query.collect_schema() == {"BOP": range_type}
+    for engine in ("in-memory", "streaming"):
+        observed = query.collect(engine=engine)
+        assert observed.schema == {"BOP": range_type}
+        assert observed.rows() == [(None,), (None,)]

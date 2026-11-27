@@ -1,5 +1,7 @@
 """Public regression tests for AOBV on the Polars 2.1 streaming boundary."""
 
+from math import isnan
+
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
@@ -7,6 +9,7 @@ from polars.testing import assert_frame_equal
 import polars_ti as ti
 from polars_ti.maps import Imports
 from polars_ti.utils._polars import POLARS_21
+from tests.test_integer_volume_accumulators import _legacy_obv
 
 
 @pytest.mark.skipif(not POLARS_21, reason="Polars 2.1 scalar projection")
@@ -22,12 +25,13 @@ def test_aobv_adaptive_scalar_extrema(size: int, engine: str, mode: str, offset:
         close, volume, fast=2, slow=3, min_lookback=True, max_lookback=2**32, mamode=mode, offset=offset, **kwargs
     )
     first_three = [field.meta.output_name() for field in fields[:3]]
+    planned_raw = frame.select(_legacy_obv(close, volume).alias("OBV")).collect_schema()["OBV"]
     for selected in ([fields[0]], [fields[1]], [fields[2]], fields):
         query = frame.select(selected)
         planned = query.collect_schema()
         for name in first_three:
             if name in planned:
-                assert planned[name] == pl.Int32
+                assert planned[name] == planned_raw
         actual = query.collect(engine=engine)
         assert actual.height == 1
         for name in first_three:
@@ -38,6 +42,13 @@ def test_aobv_adaptive_scalar_extrema(size: int, engine: str, mode: str, offset:
             assert actual.dtypes[3:] == [pl.Float64, pl.Float64, pl.Int64, pl.Int64]
             if offset:
                 assert actual.row(0) == (None,) * 7
+            else:
+                fast, slow, long_flag, short_flag = actual.row(0)[3:]
+                assert (long_flag, short_flag) == (0, 0)
+                if mode == "midpoint":
+                    assert fast is None and slow is None
+                else:
+                    assert isnan(fast) and isnan(slow)
 
 
 @pytest.mark.skipif(not POLARS_21, reason="Polars 2.1 dtype callback")
@@ -148,7 +159,12 @@ def test_aobv_pure_caller_resolves_original_column_and_dtype(
     fields = ti.aobv("c", volume, fast=2, slow=3, min_lookback=1, max_lookback=3, mamode="midpoint", **options)
     query = frame.select(fields[0])
     assert not events
-    assert query.collect_schema() == pl.Schema({"OBV": planned})
+    if declared == pl.Null:
+        amount = pl.col("v").last() / pl.lit(2, dtype=pl.Float32)
+        expected_schema = frame.select(_legacy_obv(pl.col("c"), amount).alias("OBV")).collect_schema()
+    else:
+        expected_schema = pl.Schema({"OBV": planned})
+    assert query.collect_schema() == expected_schema
     assert events and all(dtype == declared for dtype in events)
     if declared == pl.Null:
         # The archived fixed-Float32 witness invokes the resolver once fewer

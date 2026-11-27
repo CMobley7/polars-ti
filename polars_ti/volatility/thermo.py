@@ -7,7 +7,7 @@ import polars as pl
 from polars_ti._typing import IntoExpr
 from polars_ti.ma import ma
 from polars_ti.utils import v_pos_int
-from polars_ti.utils._polars import POLARS_2, POLARS_21
+from polars_ti.utils._polars import POLARS_2, POLARS_21, POLARS_MAJOR_MINOR
 from polars_ti.utils._price import integral_prices, wide_price
 from polars_ti.utils._price_schema import price_field_projection, shift_materialized_price
 from polars_ti.utils._threshold_ma import (
@@ -201,10 +201,26 @@ def thermo(
                 )
             return shift_materialized_price(price, drift)
 
-        unresolved_raw = choose_magnitude(
-            (high_expr - unresolved_lag(high_expr)).abs(),
-            (unresolved_lag(low_expr) - low_expr).abs(),
-        )
+        high_lag = unresolved_lag(high_expr)
+        low_lag = unresolved_lag(low_expr)
+        high_movement = (high_expr - high_lag).abs()
+        low_movement = (low_lag - low_expr).abs()
+        if POLARS_MAJOR_MINOR >= (2, 2) and not oversized_period:
+
+            def choose_unresolved(operands: list[tuple[pl.Expr, pl.DataType]]) -> pl.Expr:
+                (high_price, high_type), (previous_high, _), (previous_low, _), (low_price, low_type) = operands
+                movement = (high_price - previous_high).abs()
+                fallback = high_movement
+                if high_type == pl.Unknown and low_type == pl.Int8 and not high_price.meta.is_scalar():
+                    # Materialize this mixed-width movement before partition selection.
+                    movement = movement.shift(0)
+                    fallback = fallback.shift(0)
+                return pl.when(movement < (previous_low - low_price).abs()).then(low_movement).otherwise(fallback)
+
+            # Resolve the comparison operands once in their original order.
+            unresolved_raw = pl.pipe_with_dtype([high_expr, high_lag, low_lag, low_expr], choose_unresolved)
+        else:
+            unresolved_raw = choose_magnitude(high_movement, low_movement)
         branches["unresolved"] = fields(unresolved_raw, ma(mode, unresolved_raw, length, talib=talib), unresolved=True)
     ratios: tuple[Factor | None, ...] = ()
     if mode == "linreg" and length >= 2 and not any(map(linreg_literal_needs_original, (long, short))):

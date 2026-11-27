@@ -11,6 +11,7 @@ import pytest
 import polars_ti as ti
 from polars_ti._typing import IntoExpr
 from polars_ti.maps import Imports
+from polars_ti.volume.obv import _native_obv
 
 RAIL = 2**63
 ENGINES = ("auto", "in-memory", "streaming")
@@ -188,6 +189,46 @@ def test_unsigned_volume_retains_falling_gap(
     assert private == [0, 7, None, 10 if closes[-1] > closes[-2] else None]
     expected = _rows(_levels(closes, volumes), private=private)
     _check_query(frame.lazy().select(_fields()), _schema(pl.Int128), expected, engine)
+
+
+@pytest.mark.parametrize(("volume_type", "modulus"), [(pl.UInt32, 2**32), (pl.UInt64, 2**64)])
+def test_unsigned_rma_private_carrier(volume_type: pl.DataType, modulus: int) -> None:
+    """Retain unsigned wrap, falling gaps and the next usable observation."""
+    closes = (1, 2, 3, 2, 1, 2, 2)
+    volumes = (9, modulus - 1, 2, 0, 3, 7, None)
+    frame = _frame(closes, volumes, pl.Int64, volume_type)
+    public = _levels(closes, volumes)
+    private = [None if level is None else level % modulus for level in _levels(closes, volumes, unsigned_product=True)]
+    assert private == [0, modulus - 1, 1, None, None, 8, None]
+    levels = _native_obv(
+        pl.col("close"), pl.col("volume"), exact_volume=False, widen_direction=True, stable_cumulative_dtype=True
+    )
+    private_frame = frame.select(levels.alias("level"))
+    assert private_frame.schema == pl.Schema({"level": volume_type})
+    assert private_frame["level"].to_list() == private
+    result = frame.ti.aobv(fast=2, slow=3, mamode="rma", talib=False)
+    assert result.schema == _schema(pl.Int128)
+    _check_rows(result, _rows(public, private=private))
+
+
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+@pytest.mark.parametrize("volume_type", [pl.UInt32, pl.UInt64])
+def test_grouped_unsigned_rma_restarts(engine: str, volume_type: pl.DataType) -> None:
+    """Keep group-local paired seeds, rising and tied observations and falling gaps."""
+    prices = ((None, 2, 3, 2, 1, None, 3, 4), (9, 8, 9, 8, 8, 7, 8, 9))
+    amounts = ((1, 7, 5, 0, 4, 3, 2, 7), (None, 5, 4, 3, 1, 0, None, 8))
+    pieces = [
+        _frame(closes, volumes, pl.Float64, pl.Int64).with_columns(group=pl.lit(group))
+        for group, (closes, volumes) in enumerate(zip(prices, amounts, strict=True))
+    ]
+    fields = _fields(pl.col("close").shift(0), pl.col("volume").cast(volume_type))
+    query = pl.concat(pieces, rechunk=False).lazy().select([field.over("group") for field in fields])
+    expected = [
+        row
+        for closes, volumes in zip(prices, amounts, strict=True)
+        for row in _rows(_levels(closes, volumes), private=_levels(closes, volumes, unsigned_product=True))
+    ]
+    _check_query(query, _schema(pl.Int128), expected, engine)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -594,3 +635,41 @@ def test_mode_subclass_stateful_resolution_uses_the_third_token(legacy_mode: str
     _check_query(_select_mode(frame, probe.value), _schema(pl.Int128, legacy_mode[0]), expected, "streaming")
     assert probe.events == order
     assert (3 in probe.rma_comparisons) == (legacy_mode == "rma")
+
+
+@pytest.mark.parametrize("value", [2**63, 2**64 - 1])
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_high_adaptive_literal_uses_resolved_uint64(value: int, engine: str) -> None:
+    frame = pl.LazyFrame({"p": [0, 1, 0, -1]})
+
+    def output(volume: pl.Expr) -> pl.DataFrame:
+        return frame.select(ti.aobv("p", volume, fast=2, slow=3, mamode="rma", talib=False)).collect(engine=engine)
+
+    actual = output(pl.lit(value))
+    typed = output(pl.lit(value, dtype=pl.UInt64))
+    assert actual.schema == typed.schema
+    assert actual.equals(typed)
+    assert actual["OBV"].to_list() == [0, value, 0, -value]
+
+
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+@pytest.mark.parametrize("scalar_price", [False, True])
+@pytest.mark.parametrize("volume_type", [pl.Int64, pl.UInt64])
+def test_grouped_rma_broadcasts_one_scalar_operand(volume_type: pl.DataType, scalar_price: bool, engine: str) -> None:
+    """Raw and private levels restart at each interleaved group boundary."""
+    prices, volumes, groups = [3, 4, 2, 5, 6, 2], [2, 1, 7, 8, 9, 3], [4, 1, 4, 3, 1, 1]
+    frame = _frame(prices, volumes, pl.Int64, volume_type).with_columns(g=pl.Series(groups)).lazy()
+    price = pl.lit(11, dtype=pl.Int64) if scalar_price else pl.col("close")
+    amount = pl.col("volume") if scalar_price else pl.lit(7, dtype=volume_type)
+    result = frame.group_by("g", maintain_order=True).agg(_fields(price, amount)).collect(engine=engine)
+    assert result["g"].to_list() == [4, 1, 3]
+    for group, selected in result.partition_by("g", maintain_order=True, as_dict=True).items():
+        indices = [i for i, g in enumerate(groups) if g == group[0]]
+        closes = [11 if scalar_price else prices[i] for i in indices]
+        sizes = [volumes[i] if scalar_price else 7 for i in indices]
+        expected = _rows(
+            _levels(closes, sizes), private=_levels(closes, sizes, unsigned_product=volume_type == pl.UInt64)
+        )
+        fields = selected.select(*NAMES).explode(*NAMES)
+        assert fields.schema == _schema(pl.Int128)
+        _check_rows(fields, expected)

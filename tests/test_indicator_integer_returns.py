@@ -335,8 +335,11 @@ def test_excluded_native_integer_prices_keep_legacy_operation(dtype: pl.DataType
 def test_untyped_native_null_rocp_preserves_planned_and_materialized_dtype() -> None:
     frame = _frame([None, None], pl.Null)
     query = frame.lazy().select(ti.rocp("close", 1, talib=False))
-    assert query.collect_schema() == pl.Schema({"ROCP_1": pl.Null})
-    _assert_returns(query.collect().to_series(), [None, None])
+    price = pl.col("close")
+    previous = price.shift(1)
+    reference = frame.lazy().select(((price - previous) / previous).alias("ROCP_1"))
+    assert query.collect_schema() == reference.collect_schema()
+    _assert_returns(query.collect().to_series(), [None, None], dtype=reference.collect().to_series().dtype)
 
 
 @pytest.mark.parametrize("requested", [False, True])

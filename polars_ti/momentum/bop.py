@@ -102,6 +102,10 @@ def bop(
         target = pl.dtype_of(legacy)
         price_range = price_difference(high_expr, low_expr, dtype_from=legacy)
         if isinstance(scalar, Integral):
+            if type(scalar) is int and not 0 <= scalar <= 127:
+                # A unit scale keeps typed-null coercion and the narrow body carrier. The numerator
+                # below applies the full integer scale before its final rounding.
+                target = pl.dtype_of((1 * (close_expr - open_expr)) / (high_expr - low_expr))
             exact_body = wide_price(close_expr) - wide_price(open_expr)
             if abs(int(scalar)) <= _MAX_EXACT_SCALAR:
                 product = exact_body * pl.lit(int(scalar), dtype=pl.Int128)

@@ -53,7 +53,7 @@ jobs:
           ! grep -R -n -E "import pandas|from pandas|\bpd\." tests/conftest.py
 
   test:
-    # Test the compatibility floor and locked release on every supported Python.
+    # Test each supported Polars endpoint on every supported Python.
     # Keep TA-Lib absent as a real environment so native-only defects cannot hide.
     name: Test (py${{ matrix.python-version }}, polars ${{ matrix.polars }}, talib=${{ matrix.talib }})
     runs-on: ubuntu-latest
@@ -64,8 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
-        # Exercise both installation paths even when uv.lock resolves to the floor.
-        polars: ["lock", "2.1.0"]
+        polars: ["2.1.0", "2.2.0"]
         talib: ["on", "off"]
 
     steps:
@@ -96,9 +95,12 @@ jobs:
           uv export --extra test --locked --no-hashes --no-emit-project --no-emit-package ta-lib --output-file native-test-requirements.txt
           uv pip install -r native-test-requirements.txt
 
-      - name: Install the supported Polars floor
-        if: matrix.polars != 'lock'
-        run: uv pip install "polars==${{ matrix.polars }}"
+      - name: Select Polars and its compiled runtime
+        run: |
+          uv pip list --format json > "$RUNNER_TEMP/locked-packages.json"
+          uv pip install --no-deps "polars==${{ matrix.polars }}" "polars-runtime-32==${{ matrix.polars }}"
+          uv pip check
+          uv pip list --format json > "$RUNNER_TEMP/selected-packages.json"
 
       - name: Verify the selected environment
         # Fail if interpreter selection or a later sync silently changed a matrix row.
@@ -107,23 +109,63 @@ jobs:
           EXPECTED_TALIB: ${{ matrix.talib }}
         run: |
           uv run --no-sync python - <<'PY'
+          import ctypes
           import importlib.util
+          import json
           import os
           import sys
-          import tomllib
+          from importlib.metadata import PackageNotFoundError, distribution, version
           from pathlib import Path
+
           import polars
-          assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["UV_PYTHON"]
+
+          from polars_ti.maps import Imports
+
           expected = os.environ["EXPECTED_POLARS"]
-          if expected == "lock":
-              lock = tomllib.loads(Path("uv.lock").read_text())
-              expected = next(package["version"] for package in lock["package"] if package["name"] == "polars")
-          assert polars.__version__ == expected
-          assert (importlib.util.find_spec("talib") is not None) == (os.environ["EXPECTED_TALIB"] == "on")
-          print(sys.version, "Polars", polars.__version__, "TA-Lib", os.environ["EXPECTED_TALIB"])
+
+          def packages(name):
+              path = Path(os.environ["RUNNER_TEMP"]) / name
+              entries = json.loads(path.read_text())
+              versions = {item["name"]: item["version"] for item in entries}
+              assert len(versions) == len(entries)
+              return versions
+
+          locked = packages("locked-packages.json")
+          selected = packages("selected-packages.json")
+          assert {"polars", "polars-runtime-32"} <= locked.keys()
+          assert selected == locked | {"polars": expected, "polars-runtime-32": expected}
+
+          assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["UV_PYTHON"]
+          assert polars.__version__ == version("polars") == polars.build_info()["version"] == expected
+          runtime = distribution("polars-runtime-32")
+          assert runtime.version == expected and polars.get_index_type() == polars.UInt32
+          runtime_path = Path(sys.modules["polars._plr"].__file__).resolve()
+          assert any(path.locate().resolve() == runtime_path for path in runtime.files)
+          print(sys.version, sys.executable, "Polars", expected, polars.__file__, runtime_path)
+          present = os.environ["EXPECTED_TALIB"] == "on"
+          assert bool(Imports["talib"]) == present
+          if present:
+              import talib
+              from talib import _ta_lib
+
+              c_version = ctypes.CDLL(_ta_lib.__file__).TA_GetVersionString
+              c_version.argtypes = []
+              c_version.restype = ctypes.c_char_p
+              assert version("TA-Lib") == "0.8.3.post1" and talib.__version__ == "0.8.3"
+              assert c_version() == talib.__ta_version__ and talib.__ta_version__.split()[0] == b"0.8.3"
+              print("TA-Lib", version("TA-Lib"), talib.__version__, c_version(), _ta_lib.__file__)
+          else:
+              assert importlib.util.find_spec("talib") is None
+              try:
+                  version("TA-Lib")
+              except PackageNotFoundError:
+                  pass
+              else:
+                  raise AssertionError("TA-Lib distribution present in the absent row")
+              print("TA-Lib module and distribution absent")
           PY
 
-      # --no-sync preserves the selected floor and TA-Lib absence instead of
+      # --no-sync preserves the selected Polars release and TA-Lib absence instead of
       # restoring the default lock environment immediately before testing.
       # TA-Lib present: full suite with coverage gate.
       - name: Run tests (with TA-Lib)
