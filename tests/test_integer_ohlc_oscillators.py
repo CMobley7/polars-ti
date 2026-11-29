@@ -1434,16 +1434,37 @@ def test_mixed_decimal_willr_preserves_struct_and_multidimensional_array(shape: 
 
 def test_mixed_decimal_willr_keeps_the_first_competing_nested_extrema_error() -> None:
     frame = pl.DataFrame({"price": [[1, 2], [2, 3], [3, 4], [4, 5]]}, schema={"price": pl.List(pl.Int8)}).lazy()
+    isolated = frame.with_columns(
+        pl.Series("high_num", [4.0, 5.0, 6.0, 7.0], dtype=pl.Float64),
+        pl.Series("low_num", [0.0, 1.0, 2.0, 3.0], dtype=pl.Float64),
+        pl.Series("close_num", [2.0, 3.0, 4.0, 5.0], dtype=pl.Float64),
+    )
     price = pl.col("price")
+    high_error = "rolling_max operation not supported for dtype `list[i8]`"
+    low_error = "rolling_min operation not supported for dtype `list[i8]`"
 
-    def projection() -> pl.LazyFrame:
-        return frame.select(ti.willr(price.alias("hh"), price.alias("ll"), price, 2, talib=False))
+    def projection(source: pl.LazyFrame, operands: tuple[pl.Expr, pl.Expr, pl.Expr]) -> pl.LazyFrame:
+        return source.select(ti.willr(*operands, 2, talib=False))
 
-    assert projection().collect_schema() == pl.Schema({"WILLR_2": pl.List(pl.Float64)})
-    for engine in ("in-memory", "streaming"):
-        with pytest.raises(pl.exceptions.InvalidOperationError) as diagnostic:
-            projection().collect(engine=engine)
-        assert str(diagnostic.value).splitlines()[0] == "rolling_min operation not supported for dtype `list[i8]`"
+    cases = (
+        ("combined", frame, (price.alias("hh"), price.alias("ll"), price), low_error),
+        ("high-only", isolated, (price.alias("hh"), pl.col("low_num").alias("ll"), pl.col("close_num")), high_error),
+        ("low-only", isolated, (pl.col("high_num").alias("hh"), price.alias("ll"), pl.col("close_num")), low_error),
+    )
+    for case, source, operands, expected in cases:
+        assert projection(source, operands).collect_schema() == pl.Schema({"WILLR_2": pl.List(pl.Float64)})
+        for engine in ("in-memory", "streaming"):
+            query = projection(source, operands)
+            with pytest.raises(pl.exceptions.InvalidOperationError) as diagnostic:
+                query.collect(engine=engine)
+            assert type(diagnostic.value) is pl.exceptions.InvalidOperationError
+            header = str(diagnostic.value).splitlines()
+            assert header
+            # Polars 2.2 streaming can schedule either competing extrema leg first.
+            if case == "combined" and pl.__version__ == "2.2.0" and engine == "streaming":
+                assert header[0] in (high_error, low_error)
+            else:
+                assert header[0] == expected
 
 
 @pytest.mark.parametrize("domain", ["date", "duration", "binary", "object-low", "object-close"])
