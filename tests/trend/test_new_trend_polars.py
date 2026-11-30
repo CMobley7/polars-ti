@@ -5,6 +5,8 @@ import numpy as np
 import polars as pl
 import pytest
 
+import polars_ti as ti
+
 
 @pytest.fixture
 def ohlcv_df() -> pl.DataFrame:
@@ -88,6 +90,39 @@ class TestPlChop:
 
         result = ohlcv_df.select(chop("high", "low", "close"))
         assert result.height == 200
+
+    @pytest.mark.parametrize("ln", [False, True])
+    @pytest.mark.parametrize("requested", [False, True])
+    def test_rejects_length_one_at_construction(self, ln, requested):
+        with pytest.raises(ValueError, match=r"^length .*>= 2"):
+            ti.chop("high", "low", "close", length=1, ln=ln, talib=requested)
+
+    @pytest.mark.parametrize("ln", [False, True])
+    @pytest.mark.parametrize("requested", [False, True])
+    @pytest.mark.parametrize("period", [2, np.int32(2), np.uint64(2)], ids=["python", "signed", "unsigned"])
+    def test_two_bar_window_preserves_one_bar_atr(self, ln, requested, period):
+        frame = pl.DataFrame({"high": [11.0] * 5, "low": [9.0] * 5, "close": [10.0] * 5})
+        name = f"CHOP{'ln' if ln else ''}_2_1_100.0"
+        options = {"length": period, "atr_length": 1, "ln": ln, "talib": requested}
+        direct = frame.select(ti.chop("high", "low", "close", **options))
+        query = frame.lazy().select(ti.chop(pl.col("high") + 0, "low", "close", **options))
+        assert query.collect_schema() == direct.schema == {name: pl.Float64}
+        assert query.collect().equals(direct)
+        assert direct[name][2:].is_finite().all()
+        np.testing.assert_allclose(direct[name][2:].to_numpy(), [100.0] * 3)
+
+    def test_duration_keeps_rolling_window_construction_error(self):
+        with pytest.raises(TypeError, match=r"^'numpy.timedelta64' object cannot be interpreted as an integer"):
+            ti.chop("high", "low", "close", length=np.timedelta64(2, "ns"))
+
+    @pytest.mark.parametrize("requested", [False, True])
+    def test_length_error_propagates_through_accessor_and_study(self, requested):
+        frame = pl.DataFrame({"high": [11.0], "low": [9.0], "close": [10.0]})
+        study = ti.Study(name="one bar CHOP", ti=[dict(kind="chop", length=1)])
+        with pytest.raises(ValueError, match=r"length .*>= 2"):
+            frame.ti.chop(length=1, talib=requested)
+        with pytest.raises(ValueError, match=r"length .*>= 2"):
+            frame.ti.study(study, talib=requested, errors="raise")
 
 
 class TestPlVortex:

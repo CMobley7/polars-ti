@@ -2,12 +2,13 @@
 # =============================================================================
 # Polars CHOP Implementation
 # =============================================================================
+import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._movement import movement_integer, movement_result
 from polars_ti.utils._price import integral_prices
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._validate import v_expr, v_pos_int
 
 
 def chop(
@@ -33,7 +34,7 @@ def chop(
         high: Column name or pl.Expr for 'high' prices
         low: Column name or pl.Expr for 'low' prices
         close: Column name or pl.Expr for 'close' prices
-        length: Period. Default: 14
+        length: Outer window, at least two bars. Default: 14
         atr_length: ATR period. Default: 1
         ln: Use natural log instead of log10. Default: False
         scalar: Magnification factor. Default: 100
@@ -48,6 +49,10 @@ def chop(
     high_expr = v_expr(high)
     low_expr = v_expr(low)
     close_expr = v_expr(close)
+
+    # Let Polars reject durations before they can be coerced to row counts.
+    if not isinstance(length, np.timedelta64):
+        length = v_pos_int(length, "length", minimum=2)
 
     highest = high_expr.rolling_max(window_size=length)
     lowest = low_expr.rolling_min(window_size=length)
