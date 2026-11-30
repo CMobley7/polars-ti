@@ -5,6 +5,8 @@ import numpy as np
 import polars as pl
 import pytest
 
+import polars_ti as ti
+
 from polars_ti.momentum.squeeze import squeeze
 
 
@@ -161,3 +163,57 @@ class TestPlSqueezeLazyBearRegression:
         avg_hl = (pl.col("high").rolling_max(20) + pl.col("low").rolling_min(20)) / 2
         old_stub = df.select(linreg(pl.col("close") - avg_hl, length=20, tsf=True)).to_series().to_numpy()
         assert np.nanmax(np.abs(lb - old_stub)) > 1e-3
+
+
+def _short_squeeze_frame() -> pl.DataFrame:
+    return pl.DataFrame({"close": [10.0, 11.0, 13.0, 16.0, 21.0, 23.0]}).with_columns(
+        high=pl.col("close") + 1, low=pl.col("close") - 1
+    )
+
+
+def test_lazybear_one_bar_rejects_kc_length_at_construction():
+    """The caller identifies its own Keltner period before building expressions."""
+    with pytest.raises(ValueError, match=r"^kc_length .*>= 2"):
+        ti.squeeze(lazybear=True, kc_length=1)
+
+
+def test_lazybear_duration_keeps_rolling_window_construction_error():
+    """A NumPy duration cannot become a positional Keltner period."""
+    with pytest.raises(TypeError, match=r"^'numpy.timedelta64' object cannot be interpreted as an integer"):
+        ti.squeeze(lazybear=True, bb_length=2, kc_length=np.timedelta64(2, "ns"), use_tr=False)
+
+
+@pytest.mark.parametrize("period", [2, np.int32(2), np.uint64(2)], ids=["python", "signed", "unsigned"])
+def test_two_bar_lazybear_keeps_integer_counts_and_field_masks(period):
+    """Two-bar regression and classification keep distinct warmup masks."""
+    frame = _short_squeeze_frame()
+    name = "SQZhlr_2_2.0_2_1.5_LB"
+    options = {"lazybear": True, "bb_length": 2, "kc_length": period, "use_tr": False}
+    direct = frame.select(ti.squeeze("high", "low", "close", **options))
+    query = frame.lazy().select(ti.squeeze(pl.col("high") + 0, "low", "close", **options))
+    assert query.collect_schema() == direct.schema
+    assert query.collect().equals(direct)
+    leaves = direct.unnest(name)
+    assert leaves.schema == {name: pl.Float64, "SQZ_ON": pl.Int64, "SQZ_OFF": pl.Int64, "SQZ_NO": pl.Int64}
+    assert leaves[name].null_count() == 0
+    assert leaves[name].is_nan().to_list() == [True, True, False, False, False, False]
+    np.testing.assert_allclose(leaves[name][2:].to_numpy(), [1.0, 1.5, 2.5, 1.0])
+    assert leaves.drop(name).rows() == [(None, None, None), (1, 0, 0), (1, 0, 0), (0, 0, 1), (0, 1, 0), (1, 0, 0)]
+
+
+def test_standard_sma_squeeze_supports_one_bar_kc():
+    """Standard smoothed MOM does not need a two-point regression."""
+    frame = _short_squeeze_frame()
+    name = "SQZ_2_2.0_1_1.5"
+    result = frame.select(ti.squeeze(bb_length=2, kc_length=1, mom_length=1, mom_smooth=1, asint=False)).unnest(name)
+    assert result.schema == {name: pl.Float64, "SQZ_ON": pl.Boolean, "SQZ_OFF": pl.Boolean, "SQZ_NO": pl.Boolean}
+    assert result[name].null_count() == 0
+    assert result[name].is_nan().to_list() == [True, False, False, False, False, False]
+    np.testing.assert_allclose(result[name][1:].to_numpy(), [1, 2, 3, 5, 2])
+    assert result.drop(name).rows() == [(None, None, None)] + [(True, False, False)] * 5
+
+
+def test_standard_squeeze_explicit_linreg_center_owns_minimum():
+    """The standard one-bar KC still honors the selected MA's own bound."""
+    with pytest.raises(ValueError, match=r"^length .*>= 2"):
+        ti.squeeze(bb_length=2, kc_length=1, mamode="linreg")

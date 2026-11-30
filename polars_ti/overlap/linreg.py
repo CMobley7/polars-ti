@@ -98,7 +98,7 @@ def linreg(
 
     Args:
         close: Column name or pl.Expr for 'close' prices
-        length: Rolling window period. Default: 14
+        length: Rolling regression window, at least two bars. Default: 14
         talib: If True and TA-Lib is installed, uses TA-Lib. Default: True
         offset: Shift result by N periods. Default: 0
         angle: If True, returns the slope angle in radians. Default: False
@@ -120,7 +120,7 @@ def linreg(
         return None
 
     _use_talib = Imports["talib"] and v_talib(talib) and length > 1
-    _length = v_pos_int(length, "length")
+    _length = v_pos_int(length, "length", minimum=2)
 
     # LINREG is complex with multiple modes - use map_batches
     def compute_linreg(s: pl.Series) -> pl.Series:

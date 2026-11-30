@@ -26,7 +26,8 @@ The native dispatcher supports `dema`, `ema`, `fwma`, `hma`, `linreg`,
 composition even with `talib=True`. KAMA and MAMA as BBANDS centers require
 the direct TA-Lib route. A nonzero `ddof` selects native composition.
 New native variants require a positive integer period, with a period of at least
-two for HMA's half-window, and an integer `ddof` from 0 to 255. If
+two for HMA's half-window and LINREG's linear fit, and an integer `ddof` from
+0 to 255. If
 `ddof >= length`, the width is undefined and the center follows its MA.
 
 Native composition exposes the center whenever its own MA makes it

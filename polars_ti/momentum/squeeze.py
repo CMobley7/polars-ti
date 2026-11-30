@@ -2,12 +2,13 @@
 # =============================================================================
 # Polars Implementation
 # =============================================================================
+import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.momentum._squeeze import classify_squeeze, observation_inputs, squeeze_flags
 from polars_ti.utils._price import price_average
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._validate import v_expr, v_pos_int
 
 
 def squeeze(
@@ -44,7 +45,9 @@ def squeeze(
         close (IntoExpr): Column name or expression for 'close'. Default: "close"
         bb_length (int): Bollinger Bands period. Default: 20
         bb_std (float): Bollinger Bands Std. Dev. Default: 2
-        kc_length (int): Keltner Channel period. Default: 20
+        kc_length (int): Keltner Channel period. LazyBear requires at least
+            two bars for its regression. Standard SMA mode supports one bar.
+            Default: 20
         kc_scalar (float): Keltner Channel scalar. Default: 1.5
         mom_length (int): Momentum Period. Default: 12
         mom_smooth (int): Smoothing Period of Momentum. Default: 6
@@ -70,6 +73,10 @@ def squeeze(
 
     if high_expr is None or low_expr is None or close_expr is None:
         return None
+
+    # The LazyBear rolling extrema must still reject durations as row counts.
+    if lazybear and not isinstance(kc_length, np.timedelta64):
+        kc_length = v_pos_int(kc_length, "kc_length", minimum=2)
 
     _props = "" if use_tr else "hlr"
     _props += f"_{bb_length}_{bb_std}_{kc_length}_{kc_scalar}"
