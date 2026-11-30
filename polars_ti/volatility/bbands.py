@@ -14,6 +14,10 @@ from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
+def _is_integer_count(value: int) -> bool:
+    return isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_, np.timedelta64))
+
+
 def bbands(
     close: IntoExpr,
     length: int = 5,
@@ -30,7 +34,8 @@ def bbands(
     trailing standard deviation of raw closes about their arithmetic mean.
     Direct TA-Lib BBANDS aligns its fields to a joint lookback. Native
     composition exposes the selected center as soon as it is available.
-    Non-SMA centers reject NumPy durations for length and ddof.
+    The SMA center uses native composition for integer length 1 and integer
+    ddof 0. Non-SMA centers reject NumPy durations for length and ddof.
 
     Sources:
         https://www.tradingview.com/wiki/Bollinger_Bands_(BB)
@@ -74,7 +79,8 @@ def bbands(
         if isinstance(ddof, np.timedelta64):
             raise ValueError(f"BBANDS ddof requires a count, got {ddof!r}")
 
-    use_talib = Imports["talib"] and v_talib(talib) and ddof == 0
+    one_bar_sma = mode == "sma" and _is_integer_count(length) and _is_integer_count(ddof) and length == 1 and ddof == 0
+    use_talib = not one_bar_sma and Imports["talib"] and v_talib(talib) and ddof == 0
     props = f"_{length}_{std}"
     if mode == "sma":
         ma_type = 0 if use_talib else None

@@ -479,3 +479,128 @@ def test_native_sma_bbands_retains_nullable_and_unresolved_inputs(layout: str) -
         actual = query.collect(engine=engine)
         assert actual.height == size
         assert actual.equals(expected)
+
+
+@pytest.mark.parametrize("price, bandwidth", [(10.0, 0.0), (0.0, None)])
+def test_default_one_bar_sma_uses_native_population_bands(price: float, bandwidth: float | None) -> None:
+    """One observed close gives the same zero-spread bands on either backend."""
+    frame = pl.DataFrame({"close": [price]})
+    bands = _select(frame, ti.bbands("close", length=1), "_1_2.0")
+    assert bands.struct.unnest().row(0) == (price, price, price, bandwidth, None)
+
+
+@pytest.mark.parametrize("offset", [-2, 0, 2])
+def test_one_bar_sma_keeps_native_gap_and_public_path_masks(offset: int) -> None:
+    """Default, requested and mixed-case SMA routes preserve the forced-native struct."""
+    frame = pl.DataFrame({"close": [10.0, -4.0, 0.0, None, float("nan"), 8.0]})
+    expected = _select(frame, ti.bbands("close", length=1, talib=False, offset=offset), "_1_2.0")
+    masks = [_mask(leaf) for leaf in _values(expected)]
+    if offset == 0:
+        assert expected.struct.unnest().rows()[:4] == [
+            (10.0, 10.0, 10.0, 0.0, None),
+            (-4.0, -4.0, -4.0, 0.0, None),
+            (0.0, 0.0, 0.0, None, None),
+            (None, None, None, None, None),
+        ]
+        assert masks == ["VVVNxV"] * 3 + ["VVNNxV", "NNNNxN"]
+    else:
+        padding = slice(None, offset) if offset > 0 else slice(offset, None)
+        assert all(mask[padding] == "NN" for mask in masks)
+
+    price = (pl.col("close") * 2 / 2).alias("price")
+    study = ti.Study(name="one bar bands", ti=[dict(kind="bbands", length=1, offset=offset, mamode="SmA")])
+    results = (
+        _select(frame, ti.bbands("close", length=1, offset=offset), "_1_2.0"),
+        _select(frame, ti.bbands(price, 1, 2.0, 0, True, offset), "_1_2.0"),
+        _select(frame, ti.bbands("close", length=1, offset=offset, mamode="SmA"), "_1_2.0"),
+        frame.ti.bbands(length=1, offset=offset, talib=True).to_series(),
+        frame.ti.study(study, talib=True, errors="raise")[expected.name],
+    )
+    for result in results:
+        assert result.equals(expected)
+        assert [_mask(leaf) for leaf in _values(result)] == masks
+
+
+@pytest.mark.parametrize(
+    "period",
+    [1, np.int32(1), np.int64(1), np.uint8(1), np.uint64(1)],
+    ids=["python", "int32", "int64", "uint8", "uint64"],
+)
+@pytest.mark.parametrize(
+    "ddof",
+    [0, np.int32(0), np.int64(0), np.uint8(0), np.uint64(0)],
+    ids=["python", "int32", "int64", "uint8", "uint64"],
+)
+@pytest.mark.parametrize("requested", [False, True])
+def test_one_bar_sma_accepts_genuine_numpy_integer_counts(period, ddof, requested):
+    """Both independent count slots accept all supported signed and unsigned scalars."""
+    frame = pl.DataFrame({"close": [10.0]})
+    bands = _select(frame, ti.bbands("close", length=period, ddof=ddof, talib=requested), "_1_2.0")
+    assert bands.struct.unnest().row(0) == (10.0, 10.0, 10.0, 0.0, None)
+
+
+@pytest.mark.parametrize(
+    "length, ddof, native_error",
+    [
+        pytest.param(True, 0, None, id="length-python-bool"),
+        pytest.param(np.bool_(True), 0, r"numpy\.bool\w*", id="length-numpy-bool"),
+        pytest.param(1.0, 0, "float", id="length-python-float"),
+        pytest.param(np.float64(1), 0, r"numpy\.float64", id="length-numpy-float"),
+        pytest.param(np.timedelta64(1, "ns"), 0, r"numpy\.timedelta64", id="length-duration-ns"),
+        pytest.param(np.timedelta64(1, "D"), 0, r"numpy\.timedelta64", id="length-duration-day"),
+        pytest.param(1, False, None, id="ddof-python-bool"),
+        pytest.param(1, np.bool_(False), r"numpy\.bool\w*", id="ddof-numpy-bool"),
+        pytest.param(1, 0.0, "float", id="ddof-python-float"),
+        pytest.param(1, np.float64(0), r"numpy\.float64", id="ddof-numpy-float"),
+        pytest.param(1, np.timedelta64(0, "ns"), r"numpy\.timedelta64", id="ddof-duration-ns"),
+    ],
+)
+@pytest.mark.parametrize("requested", [False, True])
+def test_sma_one_bar_count_lookalikes_keep_parent_routes(length, ddof, native_error, requested):
+    """A count lookalike in either slot retains its original phase and error or value."""
+    frame = pl.DataFrame({"close": [10.0]})
+    if requested and Imports["talib"]:
+        expression = ti.bbands("close", length=length, ddof=ddof, talib=True)
+        assert isinstance(expression, pl.Expr)
+        if isinstance(length, np.timedelta64) and np.datetime_data(length.dtype)[0] == "D":
+            with pytest.raises(TypeError, match=r"int\(\).*datetime\.timedelta"):
+                frame.select(expression)
+        else:
+            with pytest.raises(Exception, match="TA_BAD_PARAM") as failure:
+                frame.select(expression)
+            assert type(failure.value) is Exception
+    elif native_error is not None:
+        with pytest.raises(TypeError, match=rf"'{native_error}' object cannot be interpreted as an integer"):
+            ti.bbands("close", length=length, ddof=ddof, talib=requested)
+    else:
+        bands = _select(frame, ti.bbands("close", length=length, ddof=ddof, talib=requested), f"_{length}_2.0")
+        assert bands.struct.unnest().row(0) == (10.0, 10.0, 10.0, 0.0, None)
+
+
+@_NEEDS_C
+def test_one_bar_sma_bypasses_only_its_direct_compiled_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The binding still owns SMA/2 and rejects invalid periods for the other C routes."""
+    import talib
+
+    frame = pl.DataFrame({"close": [10.0, 11.0]})
+    actual_call = talib.BBANDS
+    calls: list[tuple[int, float, float, int]] = []
+
+    def spy(
+        values: NDArray[np.float64], timeperiod: int, nbdevup: float, nbdevdn: float, matype: int
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        calls.append((timeperiod, nbdevup, nbdevdn, matype))
+        return actual_call(values, timeperiod, nbdevup, nbdevdn, matype)
+
+    monkeypatch.setattr(talib, "BBANDS", spy)
+    frame.select(ti.bbands("close", length=2))
+    bad_periods = [("sma", 0), ("sma", -1), ("sma", 100_001), ("ema", 1)]
+    for mode, period in bad_periods:
+        expression = ti.bbands("close", length=period, mamode=mode)
+        with pytest.raises(Exception, match="TA_BAD_PARAM") as failure:
+            frame.select(expression)
+        assert type(failure.value) is Exception
+    frame.select(ti.bbands("close", length=1, mamode="SMA"))
+    assert calls == [(2, 2.0, 2.0, talib.MA_Type.SMA)] + [
+        (period, 2.0, 2.0, getattr(talib.MA_Type, mode.upper())) for mode, period in bad_periods
+    ]

@@ -16,7 +16,7 @@ Percent is `(close - lower) / (upper - lower)`.
 | Selection | Calculation |
 | --- | --- |
 | `sma`, with direct TA-Lib eligible | Direct TA-Lib BBANDS uses the SMA center and population deviation. |
-| `sma`, with native composition | Uses the historical BBANDS composition. Its center calls standalone SMA with its own backend default. |
+| `sma`, with native composition (including integer `length=1` and integer `ddof=0`) | Uses the historical BBANDS composition. Its center calls standalone SMA with its own backend default. |
 | TA-Lib installed and requested with `ddof=0`, for `ema`, `wma`, `dema`, `tema`, `trima`, `kama`, `mama` or `t3` | Direct TA-Lib BBANDS uses the selected center and population deviation. |
 | Other eligible non-SMA selections | Uses the registered MA on Float64 closes with `talib=False` and a consecutive raw-close window for the deviation. |
 
