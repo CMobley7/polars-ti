@@ -19,6 +19,15 @@ from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._validate import v_expr
 
 
+def _nullify_nan(price: pl.Expr) -> pl.Expr:
+    # Struct construction rejects Object cleanly before singleton-list evaluation.
+    # Its field lets drop_nans see the resolved scalar dtype, even for Unknown.
+    wrapped = pl.struct(price.alias("price"))
+    observed = pl.element().struct.field("price").drop_nans()
+    is_nan = pl.concat_list(wrapped).list.agg(observed.len() == 0)
+    return pl.when(is_nan).then(None).otherwise(price)
+
+
 def cdl_inside(
     open_: IntoExpr,
     high: IntoExpr,
@@ -31,7 +40,8 @@ def cdl_inside(
     """Polars: Candle Type - Inside Bar
 
     An Inside Bar is a bar that is engulfed by the prior high and low.
-    Current bar: high < prev_high AND low > prev_low
+    Current bar: high < prev_high AND low > prev_low.
+    Floating NaNs have the same effect as nulls in each range comparison.
 
     Set asbool=True if you want boolean result. Default returns:
     0 if not inside bar, scalar if inside bar.
@@ -51,8 +61,8 @@ def cdl_inside(
     Returns:
         pl.Expr: CDL_INSIDE expression
     """
-    high_expr = v_expr(high)
-    low_expr = v_expr(low)
+    high_expr = _nullify_nan(v_expr(high))
+    low_expr = _nullify_nan(v_expr(low))
 
     # Inside Bar: current high < previous high AND current low > previous low
     prev_high = high_expr.shift(1)
