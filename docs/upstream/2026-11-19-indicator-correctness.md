@@ -300,8 +300,8 @@ are `0.5` and `1/3` on either backend.
 EFI retains exact integer price changes and volume products through its
 scoped averages, including the EMA seed and later updates.
 
-**Open bug — WB_TSV integer overflow and cancellation.** The volume
-delivery keeps the parent WB_TSV implementation. On Int8 closes
+**Open bug — WB_TSV integer overflow and cancellation.** This release
+retains the existing WB_TSV implementation. On Int8 closes
 `[127, -128, 127]`, Int8 volumes `[10, 8, 9]` and window 1, the raw field
 returns `[null, 8, -9]` where the mathematical result is
 `[null, -2040, 2295]`. Both a named price column and an inline
@@ -309,10 +309,32 @@ returns `[null, 8, -9]` where the mathematical result is
 to the inline volume also reproduces it. Wide UInt64 moves and cancellation
 in the signal remain open on both input styles.
 
-An uncommitted correctness archive implements exact arithmetic for named
-and aliased references. Its native SMA/MIDPOINT optimization passed the
-numerical tests and missed the agreed performance budget. The unchanged
-public WB_TSV uses the operand types it receives. For the narrow example,
+The bounded WB_TSV patch was deferred from the December 2, 2026 local
+release because large grouped query performance remains unqualified.
+The reviewed candidate is Git tree
+`1fed83a29a6c56f071a193f4e54357f0a34dccc8` on parent
+`7d6b60bd291663b50764a8f320901b687dfdbf17`. Its 12-job correctness
+matrix passed. All six 100-row performance checks passed their budgets,
+with 336 usable quartets across 365 attempts.
+
+The 100,000-row grouped Int16 default SMA check on Python 3.14.7 and
+Polars 2.2.0 with TA-Lib was inconclusive. It yielded 2 of 192 required
+warm quartets and 0 of 8 required cold quartets. Three attempts at one
+scheduled quartet were rejected by the CPU contention guard. The sample
+shortfall prevented a latency comparison against the budget, and the
+CPU counters did not identify the cause of the rejections.
+
+The preserved binary patch (`reviewed-wb-tsv.patch`) has SHA-256
+`0aef85765034a3a82b42f8ccc8d80107101f2faf661a7821d39f61e648118265`.
+The local correctness matrix receipt (`twelve_suites.json`) has SHA-256
+`85c9c26b42d06f5e839a3c536017613c87c2faf22860d9b8e3a8ecb37b2dd5ae`.
+The benchmark case results (`cases.jsonl`) have SHA-256
+`a9691b9a3cb419db01695cb88bc17853808cd4216f2712b8cfa7f2885b395c1c`.
+Revisit the patch when a controlled benchmark can finish the prescribed
+paired samples for every required workload and show that the candidate
+meets the existing performance budgets.
+
+Public WB_TSV uses the operand types it receives. For the narrow example,
 widening both operands to Int64 before computation covers the price
 difference, volume product and window sum.
 
