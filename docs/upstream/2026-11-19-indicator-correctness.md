@@ -300,62 +300,78 @@ are `0.5` and `1/3` on either backend.
 EFI retains exact integer price changes and volume products through its
 scoped averages, including the EMA seed and later updates.
 
-**Open bug — WB_TSV integer overflow and cancellation.** This release
-retains the existing WB_TSV implementation. On Int8 closes
-`[127, -128, 127]`, Int8 volumes `[10, 8, 9]` and window 1, the raw field
-returns `[null, 8, -9]` where the mathematical result is
-`[null, -2040, 2295]`. Both a named price column and an inline
-`pl.col("close").shift(0)` reproduce the wrap. A typed Int8 addition of zero
-to the inline volume also reproduces it. Wide UInt64 moves and cancellation
-in the signal remain open on both input styles.
+**WB_TSV bounded integer fix.** Named integer columns and aliases of
+column references use exact differences, products and window sums for
+eligible SMA and MIDPOINT calls, including when either operand is a
+group key. The price widens before both lagged differences. The raw field
+keeps its historical dtype and an admitted real-C MIDPOINT receives the
+completed integer sum as an exact Float64. On Int8 closes
+`[127, -128, 127]` and Int8 volumes `[10, 8, 9]`, window 1 gives
+`[null, -2040, 2295]` and period 2 gives a final signal of `127.5`
+and ratio of `18.0` with either mode.
 
-The bounded WB_TSV patch was deferred from the December 2, 2026 local
-release because large grouped query performance remains unqualified.
-The reviewed candidate is Git tree
-`1fed83a29a6c56f071a193f4e54357f0a34dccc8` on parent
-`7d6b60bd291663b50764a8f320901b687dfdbf17`. Its 12-job correctness
-matrix passed. All six 100-row performance checks passed their budgets,
-with 336 usable quartets across 365 attempts.
+The bounds use the declared signed or unsigned 8-, 16-, 32- or 64-bit
+operand ranges. The mode must be a built-in string selecting SMA or
+MIDPOINT case-insensitively. Length `L` and signal period `S` must be
+built-in integers in `[1, 100000]`, with a built-in integer drift in the
+signed 32-bit range. Let `P` be the declared price span times the maximum
+absolute declared volume, and `T = L × P`. The historical raw dtype
+must be Int32 or Int64. The bounds are `T ≤ max(raw dtype)`,
+`(L + 1) × P ≤ 2⁶³ − 1`, and `(S + 1) × T ≤ 2⁵³` for SMA or
+`2 × T ≤ 2⁵³` for MIDPOINT. Int16/Int16 at `L = 18, S = 10`
+qualifies. For UInt16/Int8 with `S = 2`, `L = 256` fits the Int32 raw
+type and `L = 257` exceeds it.
 
-The 100,000-row grouped Int16 default SMA check on Python 3.14.7 and
-Polars 2.2.0 with TA-Lib was inconclusive. It yielded 2 of 192 required
-warm quartets and 0 of 8 required cold quartets. Three attempts at one
-scheduled quartet were rejected by the CPU contention guard. The sample
-shortfall prevented a latency comparison against the budget, and the
-CPU counters did not identify the cause of the rejections.
+Polars can render a different expression or failed plan for a missing
+column, Object price, Binary volume, or unsupported String arithmetic.
+The exception type, first failure phase, missing name or failing
+operation and ordered operand types, and caller exception precedence
+are preserved.
 
-The preserved binary patch (`reviewed-wb-tsv.patch`) has SHA-256
-`0aef85765034a3a82b42f8ccc8d80107101f2faf661a7821d39f61e648118265`.
-The local correctness matrix receipt (`twelve_suites.json`) has SHA-256
-`85c9c26b42d06f5e839a3c536017613c87c2faf22860d9b8e3a8ecb37b2dd5ae`.
-The benchmark case results (`cases.jsonl`) have SHA-256
-`a9691b9a3cb419db01695cb88bc17853808cd4216f2712b8cfa7f2885b395c1c`.
-Revisit the patch when a controlled benchmark can finish the prescribed
-paired samples for every required workload and show that the candidate
-meets the existing performance budgets.
+**December 2 release performance decision.** The release accepts the cost of
+bounded integer correctness on both backends. In the primary benchmark,
+native MIDPOINT on 100,000 Int16 rows exceeded the latency budget with
+named and aliased inputs on Polars 2.1.0 and 2.2.0. On a quiet host with
+Polars 2.2.0 and its default 24-thread pool, the named call rose from
+44 ms to 55 ms. Reducing the native MIDPOINT overhead remains a follow-up.
 
-Public WB_TSV uses the operand types it receives. For the narrow example,
-widening both operands to Int64 before computation covers the price
-difference, volume product and window sum.
+With TA-Lib, all 12 scored MIDPOINT workloads met their budgets. On
+100,000 rows in 1,000 groups, median end-to-end latency fell from
+7.4–8.1 seconds to 113–159 ms across the two Polars versions and process
+sets. Grouped SMA met its budget on both backends. The four 100,000-row
+TA-Lib SMA comparisons with named and aliased inputs were inconclusive
+against their budgets. One native SMA comparison was also inconclusive
+(Polars 2.1.0, 100,000 rows, aliased inputs).
 
-Use `with_columns` to stage row-aligned operands. This example widens
-narrow inputs and computes the lag and the indicator within each symbol
-group. Rows should already be in the intended historical order.
+**Open bug — WB_TSV overflow and cancellation outside those bounds.**
+Calls with an inline operand, including an aliased inline expression,
+and calls with other modes, option types, or declarations retain
+historical arithmetic. Int16 price with UInt16 volume exceeds the Int32
+bound at length 1. All 64-bit operand declarations exceed one or more
+bounds, including Int64 volume in the integer Study fixture. For Int64
+closes `[0, 1, 0]` and volumes `[0, 2**62, 2**62 - 1]`, window 1
+gives exact raw terms, and the final SMA(2) is `0.0` against the exact
+`0.5` on both backends. MIDPOINT(2) already returns `0.5` on both.
+A UInt64 price at its upper rail still encounters the existing strict
+UInt64-to-Int64 conversion error. In the Int8 rail example, passing
+`pl.col("close").shift(0)` inline or adding a typed Int8 zero to the
+inline volume still yields `[null, 8, -9]`.
+
+Stage row-aligned operands in `with_columns` before passing them by
+name. For the narrow types above, this example computes the lag and
+the indicator within each symbol group, in the existing row order.
 
 ```python
 prepared = prices.with_columns(
-    pl.col("close").cast(pl.Int64).shift(1).over("symbol").alias("lagged_close"),
-    pl.col("volume").cast(pl.Int64).alias("wide_volume"),
+    pl.col("close").shift(1).over("symbol").alias("lagged_close"),
 )
-fields = ti.wb_tsv("lagged_close", "wide_volume", length=18, signal=10)
+fields = ti.wb_tsv("lagged_close", "volume", length=18, signal=10)
 result = prepared.with_columns(field.over("symbol") for field in fields)
 ```
 
-Use this widening only when Int64 covers the declared arithmetic range
-and complete window, as it does for the Int8 example. A global scalar
-aggregation broadcasts one value in `with_columns`. Use the intended
-group for a statistic that repeats within each group. If the calculation
-requires one row per group, construct that frame first.
+A global scalar aggregation broadcasts one value in `with_columns`.
+Use the intended group for a statistic that repeats within each group.
+If the calculation requires one row per group, construct that frame first.
 
 PVOL selects a schema-wide product type from both declared operand ranges and
 the signed option. Int8 closes and volumes can yield Int16 products. An
