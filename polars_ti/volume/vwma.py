@@ -13,6 +13,8 @@ def vwma(
     volume: IntoExpr,
     length: int = 10,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> pl.Expr:
     """Polars: Volume Weighted Moving Average (VWMA)
 
@@ -30,6 +32,8 @@ def vwma(
         volume: Column name or pl.Expr for 'volume'
         length: Rolling window period. Default: 10
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for numerator and
+            denominator SMAs. Default: True
 
     Returns:
         pl.Expr: VWMA expression
@@ -44,7 +48,7 @@ def vwma(
 
     # VWMA = SMA(close * volume) / SMA(volume) - matches Pandas exactly
     pv = close_expr * volume_expr
-    result = sma(pv, length=length) / sma(volume_expr, length=length)
+    result = sma(pv, length=length, talib=talib) / sma(volume_expr, length=length, talib=talib)
 
     if offset != 0:
         result = result.shift(offset)

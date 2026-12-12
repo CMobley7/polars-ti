@@ -1,13 +1,22 @@
 """Shared compensated rolling primitives with explicit missing-window semantics."""
 
-from math import frexp, ldexp
+from fractions import Fraction
+from math import frexp, fsum, inf, ldexp
+from operator import index
 
 import numpy as np
+import polars as pl
 from numba import njit
 from numpy.typing import NDArray
 
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
+BoolArray = NDArray[np.bool_]
+
+_FLAG_NULL = np.uint8(1)
+_FLAG_NAN = np.uint8(2)
+_FLAG_POS_INF = np.uint8(4)
+_FLAG_NEG_INF = np.uint8(8)
 
 
 @njit(cache=True)
@@ -22,45 +31,364 @@ def compensated_add(total: float, correction: float, value: float) -> tuple[floa
 
 
 @njit(cache=True)
-def rolling_sum(values: FloatArray, window: int) -> FloatArray:
-    """Return O(n) full-window sums, recovering after NaN or infinity leaves."""
-    result = np.full(len(values), np.nan)
+def _rolling_window_sum_fast(
+    values: FloatArray,
+    present: BoolArray,
+    window: int,
+    single: bool,
+) -> tuple[FloatArray, BoolArray, BoolArray]:
+    """Compute causal, subtraction-free compensated sums and flag unresolved boundary windows."""
     if window < 1:
         raise ValueError("window must be positive")
+    size = len(values)
+    output = np.full(size, np.nan)
+    valid = np.zeros(size, dtype=np.bool_)
+    unresolved = np.zeros(size, dtype=np.bool_)
+    if window > size:
+        return output, valid, unresolved
+
+    if window == 1:
+        for i in range(size):
+            if not present[i]:
+                continue
+            valid[i] = True
+            term = values[i]
+            if not np.isfinite(term):
+                output[i] = term
+            elif term == 0.0:
+                output[i] = 0.0
+            elif single:
+                if abs(term) <= (2.0 - 2.0**-23) * (2.0**127):
+                    rounded = float(np.float32(term))
+                    output[i] = 0.0 if rounded == 0.0 else rounded
+                else:
+                    unresolved[i] = True
+            else:
+                output[i] = term
+        return output, valid, unresolved
+
+    pre_hi = np.zeros(size, dtype=np.float64)
+    pre_lo = np.zeros(size, dtype=np.float64)
+    pre_max = np.zeros(size, dtype=np.float64)
+    pre_flags = np.zeros(size, dtype=np.uint8)
+
+    total = correction = max_val = 0.0
+    flags = np.uint8(0)
+    for i in range(size):
+        if i % window == 0:
+            total = correction = max_val = 0.0
+            flags = np.uint8(0)
+        if not present[i]:
+            flags |= _FLAG_NULL
+        else:
+            term = values[i]
+            if np.isnan(term):
+                flags |= _FLAG_NAN
+            elif term == np.inf:
+                flags |= _FLAG_POS_INF
+            elif term == -np.inf:
+                flags |= _FLAG_NEG_INF
+            else:
+                abs_term = abs(term)
+                if abs_term > max_val:
+                    max_val = abs_term
+                if flags == 0:
+                    total, correction = compensated_add(total, correction, term)
+        pre_hi[i] = total
+        pre_lo[i] = correction
+        pre_max[i] = max_val
+        pre_flags[i] = flags
+
+    # Suffixes are computed only for complete blocks; block b's suffix covers [k, (b+1)*window),
+    # which is read exclusively at rows r >= (b+1)*window (strictly causal).
+    complete_end = (size // window) * window
+    suf_hi = np.zeros(size, dtype=np.float64)
+    suf_lo = np.zeros(size, dtype=np.float64)
+    suf_max = np.zeros(size, dtype=np.float64)
+    suf_flags = np.zeros(size, dtype=np.uint8)
+
+    total = correction = max_val = 0.0
+    flags = np.uint8(0)
+    for i in range(complete_end - 1, -1, -1):
+        if (i + 1) % window == 0:
+            total = correction = max_val = 0.0
+            flags = np.uint8(0)
+        if not present[i]:
+            flags |= _FLAG_NULL
+        else:
+            term = values[i]
+            if np.isnan(term):
+                flags |= _FLAG_NAN
+            elif term == np.inf:
+                flags |= _FLAG_POS_INF
+            elif term == -np.inf:
+                flags |= _FLAG_NEG_INF
+            else:
+                abs_term = abs(term)
+                if abs_term > max_val:
+                    max_val = abs_term
+                if flags == 0:
+                    total, correction = compensated_add(total, correction, term)
+        suf_hi[i] = total
+        suf_lo[i] = correction
+        suf_max[i] = max_val
+        suf_flags[i] = flags
+
+    # Integer multiplication by 1.0 avoids float(bool) Numba TypingError when window is bool.
+    win_f = window * 1.0
+    # Conservative Higham/Neumaier accumulation error bound: 4 * (w + 2)^3 * 2^-106 * max_mag.
+    err_coeff = ((win_f + 2.0) ** 3) * (2.0**-104)
+    guard_scale = 1.0 - 2.0**-50
+
+    for i in range(window - 1, size):
+        if i % window == window - 1:
+            combined_flags = pre_flags[i]
+            hi = pre_hi[i]
+            lo = pre_lo[i]
+            max_mag = pre_max[i]
+        else:
+            left = i - window + 1
+            combined_flags = suf_flags[left] | pre_flags[i]
+            hi, lo = compensated_add(suf_hi[left], suf_lo[left] + pre_lo[i], pre_hi[i])
+            max_mag = suf_max[left] if suf_max[left] >= pre_max[i] else pre_max[i]
+
+        if combined_flags & _FLAG_NULL:
+            continue
+        valid[i] = True
+        if (combined_flags & _FLAG_NAN) or ((combined_flags & _FLAG_POS_INF) and (combined_flags & _FLAG_NEG_INF)):
+            output[i] = np.nan
+            continue
+        if combined_flags & _FLAG_POS_INF:
+            output[i] = np.inf
+            continue
+        if combined_flags & _FLAG_NEG_INF:
+            output[i] = -np.inf
+            continue
+        if max_mag == 0.0:
+            output[i] = 0.0
+            continue
+
+        if win_f < 16777216.0 and max_mag < 1e290 / win_f and np.isfinite(hi) and np.isfinite(lo):
+            cand, rem = compensated_add(hi, 0.0, lo)
+            err = err_coeff * max_mag
+            if np.isfinite(cand) and abs(cand) > 2.0**-900:
+                if single:
+                    if 2.0**-120 <= abs(cand) < 2.0**126:
+                        f32 = float(np.float32(cand))
+                        m32, e32 = frexp(abs(f32))
+                        half_ulp = ldexp(1.0, e32 - 26) if m32 == 0.5 else ldexp(1.0, e32 - 25)
+                        if (abs(cand - f32) + abs(rem) + err) < half_ulp * guard_scale:
+                            output[i] = f32
+                            continue
+                else:
+                    mc, ec = frexp(abs(cand))
+                    half_ulp = ldexp(1.0, ec - 55) if mc == 0.5 else ldexp(1.0, ec - 54)
+                    if (abs(rem) + err) < half_ulp * guard_scale:
+                        output[i] = cand
+                        continue
+
+        unresolved[i] = True
+
+    return output, valid, unresolved
+
+
+@njit(cache=True)
+def rolling_sum(values: FloatArray, window: int) -> FloatArray:
+    """Return O(n) causal, subtraction-free compensated full-window sums."""
+    if window < 1:
+        raise ValueError("window must be positive")
+    size = len(values)
+    result = np.full(size, np.nan)
+    if window > size:
+        return result
+
+    if window == 1:
+        for i in range(size):
+            result[i] = values[i]
+        return result
+
+    pre_hi = np.zeros(size, dtype=np.float64)
+    pre_lo = np.zeros(size, dtype=np.float64)
+    pre_flags = np.zeros(size, dtype=np.uint8)
+
     total = correction = 0.0
-    invalid = positive_inf = negative_inf = 0
-    for i in range(len(values)):
+    flags = np.uint8(0)
+    for i in range(size):
         if i % window == 0:
             total = correction = 0.0
-            invalid = positive_inf = negative_inf = 0
-            start = max(0, i - window + 1)
+            flags = np.uint8(0)
+        term = values[i]
+        if np.isnan(term):
+            flags |= _FLAG_NAN
+        elif term == np.inf:
+            flags |= _FLAG_POS_INF
+        elif term == -np.inf:
+            flags |= _FLAG_NEG_INF
+        elif flags == 0:
+            total, correction = compensated_add(total, correction, term)
+        pre_hi[i] = total
+        pre_lo[i] = correction
+        pre_flags[i] = flags
+
+    complete_end = (size // window) * window
+    suf_hi = np.zeros(size, dtype=np.float64)
+    suf_lo = np.zeros(size, dtype=np.float64)
+    suf_flags = np.zeros(size, dtype=np.uint8)
+
+    total = correction = 0.0
+    flags = np.uint8(0)
+    for i in range(complete_end - 1, -1, -1):
+        if (i + 1) % window == 0:
+            total = correction = 0.0
+            flags = np.uint8(0)
+        term = values[i]
+        if np.isnan(term):
+            flags |= _FLAG_NAN
+        elif term == np.inf:
+            flags |= _FLAG_POS_INF
+        elif term == -np.inf:
+            flags |= _FLAG_NEG_INF
+        elif flags == 0:
+            total, correction = compensated_add(total, correction, term)
+        suf_hi[i] = total
+        suf_lo[i] = correction
+        suf_flags[i] = flags
+
+    for i in range(window - 1, size):
+        if i % window == window - 1:
+            combined_flags = pre_flags[i]
+            hi = pre_hi[i]
+            lo = pre_lo[i]
         else:
-            start = i
-            if i >= window:
-                outgoing = values[i - window]
-                if np.isnan(outgoing):
-                    invalid -= 1
-                elif outgoing == np.inf:
-                    positive_inf -= 1
-                elif outgoing == -np.inf:
-                    negative_inf -= 1
-                else:
-                    total, correction = compensated_add(total, correction, -outgoing)
-        for j in range(start, i + 1):
-            incoming = values[j]
-            if np.isnan(incoming):
-                invalid += 1
-            elif incoming == np.inf:
-                positive_inf += 1
-            elif incoming == -np.inf:
-                negative_inf += 1
-            else:
-                total, correction = compensated_add(total, correction, incoming)
-        if i >= window - 1 and invalid == 0:
-            if positive_inf and negative_inf:
-                continue
-            result[i] = np.inf if positive_inf else -np.inf if negative_inf else total + correction
+            left = i - window + 1
+            combined_flags = suf_flags[left] | pre_flags[i]
+            hi, lo = compensated_add(suf_hi[left], suf_lo[left] + pre_lo[i], pre_hi[i])
+        if (combined_flags & _FLAG_NAN) or ((combined_flags & _FLAG_POS_INF) and (combined_flags & _FLAG_NEG_INF)):
+            continue
+        if combined_flags & _FLAG_POS_INF:
+            result[i] = np.inf
+        elif combined_flags & _FLAG_NEG_INF:
+            result[i] = -np.inf
+        else:
+            result[i] = hi + lo
     return result
+
+
+def _round_binary32_fraction(exact: Fraction) -> float:
+    """Round an exact Fraction to the nearest-even binary32 value represented as float."""
+    limit = Fraction(float(np.finfo(np.float32).max))
+    if abs(exact) >= limit + 2**103:
+        return inf if exact > 0 else -inf
+    if abs(exact) > limit:
+        return float(limit) if exact > 0 else -float(limit)
+    estimate = np.float32(float(exact))
+    with np.errstate(over="ignore"):
+        candidates = (
+            estimate,
+            np.nextafter(estimate, np.float32(-np.inf)),
+            np.nextafter(estimate, np.float32(np.inf)),
+        )
+    finite = [value for value in candidates if np.isfinite(value)]
+    rounded = float(
+        min(finite, key=lambda value: (abs(exact - Fraction(float(value))), int(value.view(np.uint32)) & 1))
+    )
+    return 0.0 if rounded == 0.0 else rounded
+
+
+def _exact_window_sum_python(segment: FloatArray, single: bool) -> float:
+    """Resolve rare tie/overflow windows via stdlib math.fsum with Fraction fallback."""
+    terms = segment.tolist()
+    if single:
+        return _round_binary32_fraction(sum(map(Fraction, terms), Fraction(0)))
+    try:
+        total = fsum(terms)
+    except OverflowError:
+        exact = sum(map(Fraction, terms), Fraction(0))
+        try:
+            total = float(exact)
+        except OverflowError:
+            return inf if exact > 0 else -inf
+    return 0.0 if total == 0.0 else total
+
+
+def rolling_window_sum(
+    source: pl.Expr,
+    length: int,
+    *,
+    mean: bool = False,
+    scalar_inputs: tuple[pl.Expr, ...] = (),
+) -> pl.Expr:
+    """Reduce a floating window for Vortex, CHOP, and TTM Trend while retaining nonfloating routes.
+
+    Float32 and Float64 round at the sum boundary via O(n) compensated fast paths with
+    rare tie/overflow resolution; ``mean=True`` divides the rounded sum inside the
+    batch callback so Polars cannot rewrite division into reciprocal multiplication.
+    """
+    legacy = source.rolling_mean(length) if mean else source.rolling_sum(length)
+    window = index(length)
+    if window <= 0:
+        return legacy
+
+    def scalar_kind(prices: tuple[pl.Expr, ...]) -> bool | None:
+        try:
+            return bool(prices) and all(price.meta.is_scalar() for price in prices)
+        except pl.exceptions.ColumnNotFoundError:
+            return None
+
+    has_selectors = any(price.meta.has_multiple_outputs() for price in scalar_inputs)
+    scalar = None if has_selectors else scalar_kind(scalar_inputs)
+    if scalar:
+        return legacy
+
+    def use_dtype(operands: list[tuple[pl.Expr, pl.DataType]]) -> pl.Expr:
+        _, dtype = operands[0]
+        resolved_scalar = scalar_kind(tuple(price for price, _ in operands[1:])) if has_selectors else scalar
+        if resolved_scalar:
+            return legacy
+        if mean and dtype.is_decimal():
+            dtype = pl.Float64()
+        elif dtype not in (pl.Float32, pl.Float64):
+            return legacy
+
+        single = dtype == pl.Float32
+
+        def compute(terms: pl.Series) -> pl.Series:
+            if len(terms) < window:
+                return pl.Series(terms.name, [None], dtype=dtype).new_from_index(0, len(terms))
+            chunked = terms.rechunk()
+            present = chunked.is_not_null().to_numpy()
+            values = chunked.cast(pl.Float64).to_numpy()
+            result, valid, unresolved = _rolling_window_sum_fast(values, present, window, single)
+            for pos in np.flatnonzero(unresolved):
+                result[pos] = _exact_window_sum_python(values[pos - window + 1 : pos + 1], single)
+            if mean:
+                if single:
+                    if window <= 1 << 24:
+                        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                            divided = (result.astype(np.float32) / np.float32(window)).astype(np.float64)
+                        result = np.where(valid, divided, result)
+                    else:
+                        for pos in np.flatnonzero(valid):
+                            val = result[pos]
+                            if np.isfinite(val):
+                                result[pos] = _round_binary32_fraction(Fraction(float(val)) / window)
+                else:
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        result = np.where(valid, result / float(window), result)
+            return pl.Series(terms.name, result).cast(dtype).set(pl.Series(~valid), None)
+
+        if resolved_scalar is None:
+
+            def compute_lists(groups: pl.Series) -> pl.Series:
+                return pl.Series(groups.name, [compute(group) for group in groups], dtype=pl.List(dtype))
+
+            reduced = source.implode().map_batches(compute_lists, return_dtype=pl.List(dtype), returns_scalar=True)
+            return reduced.list.get(source.is_null().cum_count() - 1)
+
+        return source.map_batches(compute, return_dtype=dtype)
+
+    operands = [source, *scalar_inputs] if has_selectors else [source]
+    return pl.pipe_with_dtype(operands, use_dtype)
 
 
 @njit(cache=True)

@@ -132,6 +132,8 @@ def wb_tsv(
     mamode: str = "sma",
     drift: int = 1,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> list[PlExpr]:
     """Polars: Time Segmented Value (TSV)
 
@@ -145,12 +147,14 @@ def wb_tsv(
         mamode: Signal moving-average type.
         drift: Price difference period.
         offset: Number of rows to shift each final field.
+        talib: Use TA-Lib for the signal moving average when available. Default: True.
 
     Returns:
         The raw TSV, signal, and raw-to-signal ratio expressions.
     """
     from polars_ti.ma import ma
     from polars_ti.maps import Imports
+    from polars_ti.utils import v_talib
 
     price, amount = v_expr(close), v_expr(volume)
     if price is None or amount is None:
@@ -180,18 +184,19 @@ def wb_tsv(
 
     raw = _rolling_with_daily_sign(price, amount, length, drift)
     signal_source = raw
+    use_talib = Imports["talib"] and v_talib(talib)
     if (
         price_name is not None
         and volume_name is not None
         and routes
         and mode == "midpoint"
         and signal > 1
-        and Imports["talib"]
+        and use_talib
     ):
         # Keep the roll integral. Only the exact completed sum crosses into binary64.
         marker = _typed_null(price_name, volume_name, routes, for_binding=True)
         signal_source = pl.when(pl.lit(True)).then(raw).otherwise(marker)
-    average = ma(name=mamode, source=signal_source, length=signal)
+    average = ma(name=mamode, source=signal_source, length=signal, talib=talib)
     ratio = raw / average
     if offset != 0:
         raw = raw.shift(offset)

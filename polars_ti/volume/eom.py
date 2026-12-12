@@ -18,6 +18,8 @@ def eom(
     divisor: float = 100_000_000,
     drift: int = 1,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Ease of Movement (EOM)
 
@@ -33,6 +35,7 @@ def eom(
         divisor: Volume divisor. Default: 100000000
         drift: The diff period. Default: 1
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for HL2 median price. Default: True
 
     Returns:
         pl.Expr: EOM expression
@@ -53,8 +56,8 @@ def eom(
     # box_ratio = (volume / divisor) / (high - low)
 
     # Use pl_hl2 for code reuse
-    hl2_expr = hl2(high_expr, low_expr)
-    hl2_shifted = hl2(high_expr.shift(drift), low_expr.shift(drift))
+    hl2_expr = hl2(high_expr, low_expr, talib=talib)
+    hl2_shifted = hl2(high_expr.shift(drift), low_expr.shift(drift), talib=talib)
     distance = hl2_expr - hl2_shifted
 
     hl_range_safe = non_zero_range(high_expr, low_expr)

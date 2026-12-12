@@ -70,6 +70,8 @@ def avsl(
     slow_period: int = 26,
     scalar: float = 2.0,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> pl.Expr:
     """Polars: Anti-Volume Stop Loss (AVSL)
 
@@ -88,6 +90,7 @@ def avsl(
         slow_period: Long period. Default: 26
         scalar: Band multiplier. Default: 2.0
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for VWMA and SMAs. Default: True
 
     Returns:
         pl.Expr: AVSL stop-loss expression
@@ -108,10 +111,10 @@ def avsl(
     _offset = offset
 
     # Use composition for VWMA and SMA (just like Pandas!)
-    vwma_fast = vwma(close_expr, volume_expr, length=fast_period)
-    vwma_slow = vwma(close_expr, volume_expr, length=slow_period)
-    sma_fast = sma(close_expr, length=fast_period)
-    sma_slow = sma(close_expr, length=slow_period)
+    vwma_fast = vwma(close_expr, volume_expr, length=fast_period, talib=talib)
+    vwma_slow = vwma(close_expr, volume_expr, length=slow_period, talib=talib)
+    sma_fast = sma(close_expr, length=fast_period, talib=talib)
+    sma_slow = sma(close_expr, length=slow_period, talib=talib)
 
     # VPC = vwma_slow - sma_slow
     vpc = vwma_slow - sma_slow
@@ -120,8 +123,8 @@ def avsl(
     vpr = vwma_fast / sma_fast
 
     # VM = avg_vol_fast / avg_vol_slow
-    vol_fast = sma(volume_expr, length=fast_period)
-    vol_slow = sma(volume_expr, length=slow_period)
+    vol_fast = sma(volume_expr, length=fast_period, talib=talib)
+    vol_slow = sma(volume_expr, length=slow_period, talib=talib)
     vm = vol_fast / vol_slow
 
     def compute_avsl_final(struct: pl.Series) -> pl.Series:

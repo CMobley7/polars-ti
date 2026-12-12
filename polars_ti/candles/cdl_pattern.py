@@ -250,7 +250,7 @@ def cdl_pattern(
     result_df = df
     for pattern in patterns:
         if pattern == "doji":
-            expr = cdl_doji(open_, high, low, close, scalar=scalar, offset=offset)
+            expr = cdl_doji(open_, high, low, close, scalar=scalar, talib=talib, offset=offset)
         elif pattern == "inside":
             expr = cdl_inside(open_, high, low, close, scalar=scalar, offset=offset)
         elif pattern in NATIVE_PATTERNS:

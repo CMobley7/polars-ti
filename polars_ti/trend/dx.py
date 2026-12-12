@@ -93,8 +93,8 @@ def dx(
 
         # SMA-seeded (presma) RMA matches the classic reference and TA-Lib.
         _ma_kwargs = {"presma": True} if _mamode == "rma" else {}
-        dmp = ma(_mamode, pos_raw, length=length, offset=0, **_ma_kwargs)
-        dmn = ma(_mamode, neg_raw, length=length, offset=0, **_ma_kwargs)
+        dmp = ma(_mamode, pos_raw, length=length, talib=talib, offset=0, **_ma_kwargs)
+        dmn = ma(_mamode, neg_raw, length=length, talib=talib, offset=0, **_ma_kwargs)
 
         dx_expr = scalar * (dmp - dmn).abs() / (dmp + dmn)
 

@@ -15,6 +15,8 @@ def vwmacd(
     slow: int = 26,
     signal: int = 9,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> list[PlExpr]:
     """Polars: Volume Weighted MACD (VWMACD)
 
@@ -39,6 +41,8 @@ def vwmacd(
         slow: Slow VWMA period. Default: 26
         signal: Signal VWMA period. Default: 9
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for VWMA and signal
+            SMAs. Default: True
 
     Returns:
         list[pl.Expr]: [VWMACD, Histogram, Signal]
@@ -58,8 +62,8 @@ def vwmacd(
 
     # FastVWMA and SlowVWMA
     # Note: pl_vwma returns an aliased expression, we need the raw expr
-    fast_vwma = vwma(close_expr, volume_expr, length=fast, offset=0)
-    slow_vwma = vwma(close_expr, volume_expr, length=slow, offset=0)
+    fast_vwma = vwma(close_expr, volume_expr, length=fast, offset=0, talib=talib)
+    slow_vwma = vwma(close_expr, volume_expr, length=slow, offset=0, talib=talib)
 
     # VWMACD = FastVWMA - SlowVWMA
     vwmacd_expr = fast_vwma - slow_vwma
@@ -73,7 +77,7 @@ def vwmacd(
     # VWMA formula: SMA(close * volume) / SMA(volume)
     # For signal: SMA(vwmacd * volume) / SMA(volume)
     vwmacd_pv = vwmacd_expr * volume_expr
-    signal_expr = sma(vwmacd_pv, length=signal) / sma(volume_expr, length=signal)
+    signal_expr = sma(vwmacd_pv, length=signal, talib=talib) / sma(volume_expr, length=signal, talib=talib)
 
     # Histogram = VWMACD - Signal
     histogram_expr = vwmacd_expr - signal_expr

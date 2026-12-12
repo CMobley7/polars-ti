@@ -8,6 +8,7 @@ import polars as pl
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._movement import movement_integer, movement_result
 from polars_ti.utils._price import integral_prices
+from polars_ti.utils._rolling import rolling_window_sum
 from polars_ti.utils._validate import v_expr, v_pos_int
 
 
@@ -38,7 +39,8 @@ def chop(
         atr_length: ATR period. Default: 1
         ln: Use natural log instead of log10. Default: False
         scalar: Magnification factor. Default: 100
-        drift: Difference period. Default: 1
+        drift: Retained compatibility argument. ATR uses its existing lag.
+        talib: Use TA-Lib for ATR when available. Default: False
         offset: Shift result. Default: 0
 
     Returns:
@@ -60,7 +62,7 @@ def chop(
     width = movement_integer(highest, eligible) - movement_integer(lowest, eligible)
     log_width = movement_result(eligible, width.cast(pl.Float64).log(), (highest - lowest).log())
     atr_expr = atr(high_expr, low_expr, close_expr, length=atr_length, talib=talib)
-    atr_sum = atr_expr.rolling_sum(window_size=length)
+    atr_sum = rolling_window_sum(atr_expr, length)
 
     if ln:
         chop_expr = scalar * (atr_sum.log() - log_width) / pl.lit(length).cast(pl.Float64).log()

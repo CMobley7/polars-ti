@@ -3,7 +3,7 @@
 | Component | Supported range | Reproducible development version |
 | :--- | :--- | :--- |
 | Python | 3.12, 3.13, 3.14 | 3.14.7 in `.python-version` |
-| Polars | >=2.1.0,<3 | 2.1.0 in `uv.lock` |
+| Polars | >=2.1.0,<3 | 2.2.0 in `uv.lock` |
 | NumPy | 2.5.5 | 2.5.5 |
 | Numba | 0.68.1 | 0.68.1 |
 | SciPy | 1.18.1 | 1.18.1 |
@@ -132,14 +132,17 @@ missing-value patterns for these inputs.
 
 Polars 2.1.0 default and streaming collection can change values after an
 extreme Float64 transient in native UO, including nullable Int128/UInt128
-inputs that use its floating path. The same rolling-engine difference
-affects CHOP with TA-Lib ATR, TTM_TREND with a nullable extreme signed high
-or low, and VORTEX with TA-Lib true range. On the recorded queries, explicit
+inputs that use its floating path. On UO's recorded queries, explicit
 in-memory collection reproduces the historical floating results, including
-their rounding error. TTM_TREND can emit a different signal on these inputs.
+their rounding error. CHOP, VORTEX, and TTM_TREND now use compensated
+rolling-window summation (`rolling_window_sum`) with true division for
+floating TTM_TREND means, eliminating expired-spike carry-over and agreeing
+across `auto`, `streaming`, and `in-memory` on both Polars 2.1.0 and 2.2.0.
 
-Native BBANDS with its default SMA centre on nullable 128-bit prices
-retains the endpoint's rolling standard deviation. On the tested extreme
+Native BBANDS with `talib=False` forwards `talib=False` to its inner SMA
+centre on nullable 128-bit prices while keeping default `talib=True` on its
+existing center route; it retains the endpoint's rolling standard deviation. On
+the tested extreme
 unsigned input, 1.41.1 publishes a true-null percent-band span where
 1.44.2 and 2.1.0 publish values. Squeeze and Squeeze Pro can also change
 their band-containment flags on the same input. That difference already

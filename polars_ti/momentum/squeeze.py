@@ -26,6 +26,8 @@ def squeeze(
     lazybear: bool = False,
     asint: bool = True,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Squeeze (SQZ)
 
@@ -56,12 +58,15 @@ def squeeze(
         lazybear (bool): Use LazyBear's TradingView implementation. Default: False
         asint (bool): Use integers instead of bool. Default: True
         offset (int): How many periods to offset the result. Default: 0
+        talib (bool): If True and TA-Lib installed, uses TA-Lib for Bollinger Bands
+            SMA center, Keltner Channels (including True Range), and LazyBear linear
+            regression. Default: True
 
     Returns:
         pl.Expr: Struct with Float64 SQZ momentum and nullable SQZ_ON,
             SQZ_OFF and SQZ_NO flags. A flag requires observed, finite bands.
     """
-    from polars_ti.volatility.bbands import bbands
+    from polars_ti.volatility.bbands import _native_width_sma_bbands
     from polars_ti.volatility.kc import kc
     from polars_ti.momentum.mom import mom
     from polars_ti.overlap.linreg import linreg
@@ -83,7 +88,7 @@ def squeeze(
     _props += "_LB" if lazybear else ""
 
     # Calculate Bollinger Bands - get struct fields
-    bb_struct = bbands(close_expr, length=bb_length, std=bb_std, talib=False, offset=0)
+    bb_struct = _native_width_sma_bbands(close_expr, length=bb_length, std=bb_std, offset=0, center_talib=talib)
     bb_lower_name = f"BBL_{bb_length}_{bb_std}"
     bb_upper_name = f"BBU_{bb_length}_{bb_std}"
 
@@ -99,7 +104,7 @@ def squeeze(
         length=kc_length,
         scalar=kc_scalar,
         mamode=mamode,
-        talib=True,
+        talib=talib,
         tr=use_tr,
         offset=0,
     )
@@ -115,7 +120,7 @@ def squeeze(
         lowest_low = low_expr.rolling_min(window_size=kc_length)
         kc_mid = kc_struct.struct.field("kcb")
         avg_ = 0.5 * (price_average(highest_high, lowest_low) + kc_mid)
-        sqz_val = linreg(close_expr - avg_, length=kc_length, offset=0)
+        sqz_val = linreg(close_expr - avg_, length=kc_length, talib=talib, offset=0)
     else:
         # Standard mode: smoothed momentum
         momo = mom(close_expr, length=mom_length, talib=False, offset=0)
@@ -125,7 +130,7 @@ def squeeze(
     combined = pl.struct(
         bb_struct.alias("_bb"),
         kc_struct.alias("_kc"),
-        *observation_inputs(high_expr, low_expr, close_expr, use_tr=use_tr),
+        *observation_inputs(high_expr, low_expr, close_expr, use_tr=use_tr, talib=talib),
         sqz_val.alias("_momentum"),
     )
 

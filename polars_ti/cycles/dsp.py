@@ -9,7 +9,7 @@ from polars_ti.overlap.ema import ema
 from polars_ti.utils._validate import v_expr
 
 
-def dsp(close: IntoExpr, length: int = 14, offset: int = 0) -> PlExpr:
+def dsp(close: IntoExpr, length: int = 14, offset: int = 0, *, talib: bool = True) -> PlExpr:
     """Polars: Detrended Synthetic Price (DSP)
 
     Removes the trend component from price data to reveal cycles.
@@ -22,6 +22,7 @@ def dsp(close: IntoExpr, length: int = 14, offset: int = 0) -> PlExpr:
         close: Column name or pl.Expr for 'close' prices
         length: The EMA period. Default: 14
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for EMA. Default: True
 
     Returns:
         pl.Expr: DSP expression
@@ -29,7 +30,7 @@ def dsp(close: IntoExpr, length: int = 14, offset: int = 0) -> PlExpr:
     close_expr = v_expr(close)
 
     # Use pl_ema for proper EMA initialization matching Pandas
-    ema_expr = ema(close, length=length)
+    ema_expr = ema(close, length=length, talib=talib)
 
     # DSP = close - EMA(close)
     dsp_expr = close_expr - ema_expr

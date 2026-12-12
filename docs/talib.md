@@ -22,7 +22,7 @@ df.select(rsi("close", length=14, talib=False))   # native Polars/Numba path
 
 - `talib=True` (default) uses TA-Lib **when it is installed**; if TA-Lib is
   absent it transparently falls back to the native path.
-- `talib=False` selects the native route on indicators that accept the flag. Some composed indicators retain their existing internal EMA dispatch. With the binding installed, the ordered default Study showed last-bit differences in DSP, Bull Power, Bear Power and three Schaff Trend Cycle fields even when called with `talib=False`. A genuinely binding-absent environment reproduces the all-native comparison.
+- `talib=False` selects the native route on indicators that accept the flag and propagates through all composed indicators (including `bbands`, `aberration`, `halftrend`, `inertia`, `dx`, `kvo`, `cdl_pattern`, `vortex`, `ttm_trend`, `wb_tsv`, `squeeze`, `squeeze_pro`, `dsp`, `eri`, `stc`, `ao`, `coppock`, `kst`, `rmi`, `vwmacd`, `alligator`, `avsl`, `ui`, `eom`, `pvi`, `vhm`, `vwap`, `vwma`), making zero TA-Lib C calls when `talib=False` even when TA-Lib is installed.
 
 At the study level the flag applies to all indicators at once:
 
@@ -59,7 +59,7 @@ TA-Lib's KAMA (different internal fast/slow constants). The full list is in
 
 CI runs the full test suite on **Python 3.12, 3.13 and 3.14**, each with
 **the Polars 2.1.0 minimum and the locked release**, and **TA-Lib installed and absent**.
-Both Polars installations currently resolve to 2.1.0.
+The locked release resolves to 2.2.0 while `pyproject.toml` keeps `>=2.1.0,<3`.
 See [compatibility](compatibility.md) and [development](development.md#ci-matrix).
 You can reproduce the no-TA-Lib path locally even with TA-Lib installed:
 

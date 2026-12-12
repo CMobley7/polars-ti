@@ -232,3 +232,164 @@ def test_msw_rebuilds_at_expiry_when_outlier_dwarfs_surviving_spread():
         expected.append((np.sin(phase), np.sin(phase + np.pi / 4)))
     actual = np.column_stack(nb_msw(values, period))[70:]
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("window", [2, 8, 20])
+@pytest.mark.parametrize("phase", [0, 1, 5, 7])
+def test_rolling_sum_forgets_expired_extreme_spikes_across_ring_phases(window: int, phase: int) -> None:
+    """An expired extreme magnitude must leave zero residue in subsequent windows."""
+    values = np.array([100.0] * phase + [2.0**127, 2.0**57] + [100.0] * (window + 10), dtype=np.float64)
+    actual = rolling_sum(values, window)
+    start_after_expiry = phase + 2 + window - 1
+    np.testing.assert_array_equal(
+        actual[start_after_expiry:], np.full(len(values) - start_after_expiry, 100.0 * window)
+    )
+
+
+@pytest.mark.parametrize("phase", range(8))
+def test_rolling_sum_cancellation_within_tolerance(phase: int) -> None:
+    """Shared rolling_sum cancels large opposing magnitudes linearly within tolerance."""
+    terms = [float(2**127), float(2**57 - 96), 5.0, 5.0, 5.0, 5.0, -float(2**127), 5.0]
+    values = np.array([1.0] * phase + terms, dtype=np.float64)
+    np.testing.assert_allclose(rolling_sum(values, len(terms))[-1], math.fsum(terms), rtol=2e-15, atol=0.0)
+
+
+@pytest.mark.parametrize("phase", range(8))
+def test_rolling_window_sum_exact_cancellation_and_overflow_bounds(phase: int) -> None:
+    """Scoped rolling_window_sum preserves exact cancellation, subnormal recovery, and overflow ties."""
+    import sys
+
+    import polars as pl
+
+    from polars_ti.utils._rolling import rolling_window_sum
+
+    terms = [float(2**127), float(2**57 - 96), 5.0, 5.0, 5.0, 5.0, -float(2**127), 5.0]
+    frame = pl.DataFrame({"x": [1.0] * phase + terms})
+    assert frame.select(rolling_window_sum(pl.col("x"), len(terms))).item(-1, 0) == 144115188075855808.0
+
+    maximum = sys.float_info.max
+    tiny = float.fromhex("0x0.0000000000001p-1022")
+    overflow_cancel = [maximum / 2] * 4 + [-maximum / 2] * 4 + [16 * tiny]
+    assert (
+        pl.DataFrame({"x": overflow_cancel}).select(rolling_window_sum(pl.col("x"), len(overflow_cancel))).item(-1, 0)
+        == 16 * tiny
+    )
+
+    mid_gap = float.fromhex("0x1p970")
+    below = math.nextafter(mid_gap, 0.0)
+    for sign in (1.0, -1.0):
+        assert (
+            pl.DataFrame({"x": [sign * maximum, sign * below]}).select(rolling_window_sum(pl.col("x"), 2)).item(-1, 0)
+            == sign * maximum
+        )
+        assert (
+            pl.DataFrame({"x": [sign * maximum, sign * mid_gap]}).select(rolling_window_sum(pl.col("x"), 2)).item(-1, 0)
+            == sign * math.inf
+        )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("mean", [False, True])
+def test_rolling_window_sum_preserves_null_vs_nan_and_rounding(dtype: str, mean: bool) -> None:
+    """Exercise null/NaN/infinity isolation, exact Float32 rounding, and true mean division."""
+    from fractions import Fraction
+
+    import polars as pl
+
+    from polars_ti.utils._rolling import rolling_window_sum
+
+    def round_f32(exact: Fraction) -> float:
+        limit = Fraction(float(np.finfo(np.float32).max))
+        if abs(exact) >= limit + 2**103:
+            return math.copysign(math.inf, exact)
+        if abs(exact) > limit:
+            return math.copysign(float(limit), exact)
+        est = np.float32(float(exact))
+        with np.errstate(over="ignore"):
+            cands = (est, np.nextafter(est, np.float32(-math.inf)), np.nextafter(est, np.float32(math.inf)))
+        finite = [v for v in cands if np.isfinite(v)]
+        return float(min(finite, key=lambda v: (abs(exact - Fraction(float(v))), int(v.view(np.uint32)) & 1)))
+
+    def round_f64(exact: Fraction) -> float:
+        try:
+            return float(exact)
+        except OverflowError:
+            return math.inf if exact > 0 else -math.inf
+
+    pl_dtype = pl.Float32 if dtype == "float32" else pl.Float64
+    q = float.fromhex("0x1p-149" if dtype == "float32" else "0x1p-1074")
+    largest = float.fromhex("0x1.fffffep127" if dtype == "float32" else "0x1.fffffffffffffp1023")
+    round_fn = round_f32 if dtype == "float32" else round_f64
+    mid_gap = float.fromhex("0x1p103" if dtype == "float32" else "0x1p970")
+    below_gap = (
+        float(np.nextafter(np.float32(mid_gap), np.float32(0))) if dtype == "float32" else math.nextafter(mid_gap, 0.0)
+    )
+    raw_terms: list[float | None] = [
+        None,
+        math.nan,
+        math.inf,
+        -math.inf,
+        1.0,
+        2.0,
+        largest,
+        largest,
+        -largest,
+        -largest,
+        16 * q,
+        q,
+        -q,
+        q,
+        1.0,
+        2.0**-24 if dtype == "float32" else 2.0**-53,
+        q,
+        largest,
+        below_gap,
+        largest,
+        mid_gap,
+    ]
+    frame = pl.DataFrame({"x": pl.Series(raw_terms, dtype=pl_dtype)})
+    for width in (1, 2, 3, 10**9):
+        actual = frame.select(rolling_window_sum(pl.col("x"), width, mean=mean)).to_series()
+        assert actual.dtype == pl_dtype
+        terms = frame["x"].to_list()
+        for row in range(len(terms)):
+            win = terms[max(0, row - width + 1) : row + 1]
+            got = actual[row]
+            if len(win) < width or None in win:
+                assert got is None
+            elif any(math.isnan(v) for v in win) or (math.inf in win and -math.inf in win):
+                assert got is not None and math.isnan(got)
+            elif math.inf in win:
+                assert got == math.inf
+            elif -math.inf in win:
+                assert got == -math.inf
+            else:
+                rounded_sum = round_fn(sum(map(Fraction, win)))
+                if mean and math.isfinite(rounded_sum):
+                    expected = round_fn(Fraction(rounded_sum) / width)
+                else:
+                    expected = rounded_sum
+                assert got is not None and got.hex() == expected.hex()
+
+
+@pytest.mark.parametrize(("window", "max_rate"), [(14, 0.10), (56, 0.03), (512, 0.01)])
+@pytest.mark.parametrize("single", [False, True])
+def test_rolling_window_sum_fast_path_is_amortized_linear_and_sound(window: int, max_rate: float, single: bool) -> None:
+    """Ordinary windows must resolve on the O(n) fast path with O(1/w) tie fallbacks."""
+    from fractions import Fraction
+
+    from polars_ti.utils._rolling import _rolling_window_sum_fast, _round_binary32_fraction
+
+    raw = 100.0 + np.random.default_rng(9).random(4096) * 5.0
+    values = raw.astype(np.float32).astype(np.float64) if single else raw
+    present = np.ones(len(values), dtype=np.bool_)
+    output, valid, unresolved = _rolling_window_sum_fast(values, present, window, single)
+    total_windows = len(values) - window + 1
+    assert valid[window - 1 :].all()
+    assert int(unresolved.sum()) / total_windows < max_rate
+    for pos in range(window - 1, len(values)):
+        if unresolved[pos]:
+            continue
+        segment = values[pos - window + 1 : pos + 1]
+        expected = _round_binary32_fraction(sum(map(Fraction, segment), Fraction(0))) if single else math.fsum(segment)
+        assert output[pos] == expected

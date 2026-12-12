@@ -37,6 +37,7 @@ def inertia(
         refined: Use refined RVI. Default: False
         thirds: Use thirds RVI. Default: False
         mamode: MA mode for RVI. Default: 'ema'
+        talib: If True and TA-Lib installed, uses TA-Lib for RVI and LINREG. Default: True
         offset: Shift result. Default: 0
 
     Returns:
@@ -96,7 +97,7 @@ def inertia(
 
             # Apply linreg
             rvi_df = pl.DataFrame({"rvi": rvi_arr})
-            result = rvi_df.select(linreg("rvi", length=_length))
+            result = rvi_df.select(linreg("rvi", length=_length, talib=_talib))
             return result.to_series()
 
         struct_expr = pl.struct(close=close_expr, high=high_expr, low=low_expr)
@@ -109,7 +110,7 @@ def inertia(
             rvi_result = df.select(rvi("close", length=_rvi_length, scalar=_scalar, mamode=_mamode, talib=_talib))
             rvi_col = rvi_result.to_series()
             rvi_df = pl.DataFrame({"rvi": rvi_col})
-            linreg_result = rvi_df.select(linreg("rvi", length=_length))
+            linreg_result = rvi_df.select(linreg("rvi", length=_length, talib=_talib))
             return linreg_result.to_series()
 
         inertia_expr = close_expr.map_batches(compute_simple, return_dtype=pl.Float64)

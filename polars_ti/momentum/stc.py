@@ -56,6 +56,8 @@ def stc(
     slow: int = 26,
     factor: float = 0.5,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Schaff Trend Cycle (STC)
 
@@ -72,6 +74,8 @@ def stc(
         slow (int): The long EMA period. Default: 26
         factor (float): Smoothing factor. Default: 0.5
         offset (int): How many periods to offset the result. Default: 0
+        talib (bool): If True and TA-Lib installed, uses TA-Lib for fast and
+            slow EMAs. Default: True
 
     Returns:
         pl.Expr: Struct expression with STC, STCmacd, STCstoch columns
@@ -91,8 +95,8 @@ def stc(
     _props = f"_{tclength}_{fast}_{slow}_{factor}"
 
     # Calculate MACD (fast EMA - slow EMA)
-    fast_ema = ema(close_expr, length=fast)
-    slow_ema = ema(close_expr, length=slow)
+    fast_ema = ema(close_expr, length=fast, talib=talib)
+    slow_ema = ema(close_expr, length=slow, talib=talib)
     ready = close_expr.is_finite().fill_null(False).cast(pl.Int64).cum_sum() >= slow
     xmacd = pl.when(ready).then(fast_ema - slow_ema).otherwise(None)
 

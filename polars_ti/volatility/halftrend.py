@@ -135,6 +135,7 @@ def halftrend(
         amplitude: Rolling high/low lookback. Default: 2
         channel_deviation: ATR multiplier. Default: 2
         smoothing: Smoothing factor. Default: 0.3
+        talib: If True and TA-Lib installed, uses TA-Lib for ATR and SMAs. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -159,8 +160,8 @@ def halftrend(
     # OLD halftrend never propagated talib to its internal atr(), so the golden
     # used TA-Lib ATR in both modes; honour talib here (default True).
     atr_expr = atr(high_expr, low_expr, close_expr, length=atr_length, mamode="rma", talib=talib)
-    high_ma_expr = sma(high_expr, length=amplitude)
-    low_ma_expr = sma(low_expr, length=amplitude)
+    high_ma_expr = sma(high_expr, length=amplitude, talib=talib)
+    low_ma_expr = sma(low_expr, length=amplitude, talib=talib)
     highest_expr = high_expr.rolling_max(window_size=amplitude, min_samples=1)
     lowest_expr = low_expr.rolling_min(window_size=amplitude, min_samples=1)
 

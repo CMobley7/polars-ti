@@ -30,7 +30,7 @@ def aberration(
         close: Column name or pl.Expr for 'close'
         length: SMA period. Default: 5
         atr_length: ATR period. Default: 15
-        talib: If True and TA-Lib installed, uses TA-Lib for ATR. Default: True
+        talib: If True and TA-Lib installed, uses TA-Lib for HLC3, SMA, and ATR. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -48,10 +48,10 @@ def aberration(
         return None
 
     # HLC3 using pl_hlc3 composition
-    hlc3_expr = hlc3(high_expr, low_expr, close_expr)
+    hlc3_expr = hlc3(high_expr, low_expr, close_expr, talib=talib)
 
     # ZG = SMA(HLC3, length) using pl_sma composition
-    zg = sma(hlc3_expr, length=length)
+    zg = sma(hlc3_expr, length=length, talib=talib)
 
     # ATR using pl_atr composition
     atr_expr = atr(high_expr, low_expr, close_expr, length=atr_length, talib=talib)

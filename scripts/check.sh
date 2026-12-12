@@ -16,6 +16,7 @@ FAST=false
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FAILED_GATES=()
 REQ_FILE=""
+SCRIPT_NUMBA_CACHE_DIR=""
 
 for arg in "$@"; do
     case "$arg" in
@@ -53,6 +54,9 @@ cleanup() {
     if [[ -n "$REQ_FILE" && -f "$REQ_FILE" ]]; then
         rm -f "$REQ_FILE"
     fi
+    if [[ -n "$SCRIPT_NUMBA_CACHE_DIR" && -d "$SCRIPT_NUMBA_CACHE_DIR" ]]; then
+        rm -rf "$SCRIPT_NUMBA_CACHE_DIR"
+    fi
 }
 trap cleanup EXIT
 
@@ -78,8 +82,12 @@ pandas_purge_check() {
 
 cd "$PROJECT_ROOT"
 
+SCRIPT_NUMBA_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/polars-ti-numba-cache.XXXXXX")"
+export NUMBA_CACHE_DIR="$SCRIPT_NUMBA_CACHE_DIR"
+
 printf "\nQuality gates - %s\n" "$(date '+%Y-%m-%d %H:%M:%S')"
 printf "Project root: %s\n" "$PROJECT_ROOT"
+printf "Numba cache dir: %s\n" "$SCRIPT_NUMBA_CACHE_DIR"
 [[ "$FIX" == "true" ]] && printf "Auto-fix mode enabled (--fix)\n"
 [[ "$FAST" == "true" ]] && printf "Fast mode enabled (--fast)\n"
 

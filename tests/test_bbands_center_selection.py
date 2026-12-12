@@ -388,10 +388,14 @@ def test_legacy_SMA_keeps_its_inner_backend_and_flattened_aliases() -> None:
     frame = pl.DataFrame({"close": [1.0, 2.0, 4.0, None, 8.0, 16.0, 32.0, 64.0]})
     native_width = frame.select(ti.bbands("close", length=3, ddof=1, talib=False)).to_series()
     center = native_width.struct[1]
-    assert _mask(center) == ("xxVxxxxx" if Imports["talib"] else "NNVNNNVV")
-    legacy = frame.ti.bbands(length=3, ddof=1, col_names=("lower", "center", "upper", "width", "percent"))
-    assert legacy.columns == ["lower", "center", "upper", "width", "percent"]
-    assert legacy["center"].equals(center, check_names=False)
+    assert _mask(center) == "NNVNNNVV"
+    legacy_native = frame.ti.bbands(
+        length=3, ddof=1, talib=False, col_names=("lower", "center", "upper", "width", "percent")
+    )
+    assert legacy_native.columns == ["lower", "center", "upper", "width", "percent"]
+    assert legacy_native["center"].equals(center, check_names=False)
+    legacy_default = frame.ti.bbands(length=3, ddof=1, col_names=("lower", "center", "upper", "width", "percent"))
+    assert _mask(legacy_default["center"]) == ("xxVxxxxx" if Imports["talib"] else "NNVNNNVV")
 
 
 @pytest.mark.parametrize("asint", [False, True])
@@ -422,7 +426,7 @@ def test_default_bbands_preserves_native_eager_width_across_engines(dtype: pl.Da
     options = {"length": 5, "ddof": ddof, "talib": False}
     expr = ti.bbands("close", **options)
     price = pl.col("close")
-    middle = ti.sma(price, length=5)
+    middle = ti.sma(price, length=5, talib=False)
     deviation = 2.0 * price.rolling_std(window_size=5, min_samples=5, ddof=ddof)
     lower, upper = middle - deviation, middle + deviation
     spread = upper - lower

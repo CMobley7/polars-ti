@@ -14,6 +14,8 @@ def ao(
     fast: int = 5,
     slow: int = 34,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Awesome Oscillator (AO)
 
@@ -28,6 +30,7 @@ def ao(
         fast: Short period. Default: 5
         slow: Long period. Default: 34
         offset: Shift result. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for HL2 median price. Default: True
 
     Returns:
         pl.Expr: AO expression
@@ -42,7 +45,7 @@ def ao(
     low_expr = v_expr(low)
 
     # Use pl_hl2 for median price
-    hl2_expr = hl2(high_expr, low_expr)
+    hl2_expr = hl2(high_expr, low_expr, talib=talib)
 
     # Use pl_sma for fast and slow SMAs
     fast_sma = sma(hl2_expr, length=fast, talib=False, offset=0)

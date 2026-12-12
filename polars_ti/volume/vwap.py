@@ -17,6 +17,8 @@ def vwap(
     anchor: str = "1d",
     bands: list[float] | None = None,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> list[PlExpr]:
     """Polars: Volume Weighted Average Price (VWAP)
 
@@ -35,6 +37,7 @@ def vwap(
         bands: List of stddev multipliers for bands. E.g., [1, 2] creates ±1σ and ±2σ.
             Default: None (no bands)
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for HLC3 typical price. Default: True
 
     Returns:
         list[pl.Expr]: [VWAP] or [VWAP, VWAP_L_1, VWAP_U_1, ...] if bands provided
@@ -50,7 +53,7 @@ def vwap(
         return None
 
     # Typical price = HLC3
-    tp = hlc3(high_expr, low_expr, close_expr)
+    tp = hlc3(high_expr, low_expr, close_expr, talib=talib)
     tp_vol = tp * volume_expr
 
     _anchor = anchor.upper() if anchor else "D"

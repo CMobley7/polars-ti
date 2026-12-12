@@ -13,10 +13,12 @@ def _seeded(valid: pl.Expr, length: int) -> pl.Expr:
     return complete.fill_null(False).cum_max()
 
 
-def observation_inputs(high: pl.Expr, low: pl.Expr, close: pl.Expr, *, use_tr: bool) -> tuple[pl.Expr, pl.Expr]:
+def observation_inputs(
+    high: pl.Expr, low: pl.Expr, close: pl.Expr, *, use_tr: bool, talib: bool = True
+) -> tuple[pl.Expr, pl.Expr]:
     """Use the same price range as KC and require its underlying observations."""
     close_valid = finite_observation(close)
-    price_range = _kc_range(high, low, close, tr=use_tr, talib=True)
+    price_range = _kc_range(high, low, close, tr=use_tr, talib=talib)
     range_valid = finite_observation(high) & finite_observation(low) & finite_observation(price_range)
     if use_tr:
         range_valid = range_valid & finite_observation(close.shift())

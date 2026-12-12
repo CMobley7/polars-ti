@@ -307,7 +307,9 @@ def test_review_squeeze_reuses_full_series_bounds(
         lambda: frame.select(expr),
         lambda: frame.lazy().select(expr).collect(),
         lambda: getattr(frame.ti, indicator)(),
-        lambda: frame.ti.study(ti.Study("reuse", ti=[{"kind": indicator}]), errors="raise").select(expected.columns),
+        lambda: frame.ti.study(ti.Study("reuse", ti=[{"kind": indicator}]), talib=True, errors="raise").select(
+            expected.columns
+        ),
     ):
         for lengths in calls.values():
             lengths.clear()

@@ -71,3 +71,43 @@ def test_python_tree_queries_and_updates():
     assert sum(_rolling.compensated_add.py_func(1e16, 0.0, 1.0)) == 1e16
     total, correction = _rolling.compensated_add.py_func(1.0, 0.0, 1e16)
     assert correction == 1
+
+
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("window", [1, 3, 17, 100])
+def test_rolling_window_sum_compiled_and_interpreted_agree(single: bool, window: int) -> None:
+    """Exercise compiled and Python execution across normal, exceptional, and unresolved paths."""
+    values = np.concatenate(
+        [
+            np.array([np.nan, np.inf, -np.inf, 1.0, -1.0, 2.0**127, -float(2**127), 1e308, 1e308, -1e308, -1e308, 2.0]),
+            10.0 + np.random.default_rng(19).normal(size=40),
+        ]
+    )
+    present = np.ones(len(values), dtype=np.bool_)
+    present[4] = False
+    expected_vals, expected_valid, expected_unresolved = _rolling._rolling_window_sum_fast.py_func(
+        values, present, window, single
+    )
+    actual_vals, actual_valid, actual_unresolved = _rolling._rolling_window_sum_fast(values, present, window, single)
+    np.testing.assert_array_equal(actual_valid, expected_valid)
+    np.testing.assert_array_equal(actual_unresolved, expected_unresolved)
+    fast_mask = actual_valid & ~actual_unresolved
+    np.testing.assert_array_equal(actual_vals[fast_mask], expected_vals[fast_mask])
+
+    clean = np.array(
+        [1e308, 1e308, -1e308, -1e308, 1.0, 2.0**-53, 2.0**-120, 1.0, 1.0, 2.0, 3.0],
+        dtype=np.float64,
+    )
+    clean_present = np.ones(len(clean), dtype=np.bool_)
+    py_clean, py_valid, py_unres = _rolling._rolling_window_sum_fast.py_func(clean, clean_present, 8, single)
+    jit_clean, jit_valid, jit_unres = _rolling._rolling_window_sum_fast(clean, clean_present, 8, single)
+    np.testing.assert_array_equal(jit_valid, py_valid)
+    np.testing.assert_array_equal(jit_unres, py_unres)
+    clean_fast = jit_valid & ~jit_unres
+    np.testing.assert_array_equal(jit_clean[clean_fast], py_clean[clean_fast])
+
+
+def test_rolling_sum_bool_window_compiled_and_interpreted_agree() -> None:
+    """Boolean window lengths must compile cleanly and match Python interpretation."""
+    values = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+    np.testing.assert_array_equal(_rolling.rolling_sum(values, True), _rolling.rolling_sum.py_func(values, True))

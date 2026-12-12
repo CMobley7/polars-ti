@@ -34,6 +34,7 @@ def kvo(
         slow: Slow MA period. Default: 55
         signal: Signal MA period. Default: 13
         mamode: MA type. Default: 'ema'
+        talib: If True and TA-Lib installed, uses TA-Lib for HLC3 and MAs. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -57,7 +58,7 @@ def kvo(
     _props = f"_{fast}_{slow}_{signal}"
 
     # Use pl_hlc3 for code reuse
-    hlc3_expr = hlc3(high_expr, low_expr, close_expr)
+    hlc3_expr = hlc3(high_expr, low_expr, close_expr, talib=talib)
 
     # signed_volume = volume * sign(hlc3.diff()). A flat bar (diff == 0) must map
     # to 0.0, NOT null: a null here flows into the TA-Lib EMA (default path) and

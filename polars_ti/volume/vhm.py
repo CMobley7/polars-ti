@@ -14,6 +14,8 @@ def vhm(
     slength: int | None = None,
     mamode: str = "sma",
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Volume Heatmap (VHM)
 
@@ -25,6 +27,7 @@ def vhm(
         slength: StdDev calculation period. Default: length
         mamode: MA type. Default: 'sma'
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for moving average. Default: True
 
     Returns:
         pl.Expr: VHM expression
@@ -38,7 +41,7 @@ def vhm(
     _slength = slength if slength is not None else length
 
     # VHM = (volume - MA(volume)) / rolling_std(volume)
-    mu = ma(name=mamode, source=volume_expr, length=length)
+    mu = ma(name=mamode, source=volume_expr, length=length, talib=talib)
     std = volume_expr.rolling_std(window_size=_slength, min_samples=_slength)
 
     vhm_expr = (volume_expr - mu) / std

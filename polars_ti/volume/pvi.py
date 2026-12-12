@@ -38,6 +38,8 @@ def pvi(
     initial: float = 100.0,
     mamode: str = "ema",
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> list[PlExpr]:
     """Polars: Positive Volume Index (PVI)
 
@@ -51,6 +53,8 @@ def pvi(
         initial: Initial PVI value. Default: 100
         mamode: MA type. Default: 'ema'
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for signal moving
+            average. Default: True
 
     Returns:
         list[pl.Expr]: List of expressions [PVI, PVI_signal]
@@ -80,7 +84,7 @@ def pvi(
     )
 
     # Signal = MA(PVI, length)
-    pvi_signal_expr = ma(name=mamode, source=pvi_expr, length=length)
+    pvi_signal_expr = ma(name=mamode, source=pvi_expr, length=length, talib=talib)
 
     if offset != 0:
         pvi_expr = pvi_expr.shift(offset)

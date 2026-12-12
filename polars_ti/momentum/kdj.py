@@ -7,6 +7,7 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._core import nb_non_zero_range
 from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_extreme
 from polars_ti.utils._validate import v_expr
@@ -56,6 +57,9 @@ def kdj(
 
     The KDJ indicator is a derived form of the Slow Stochastic with an
     extra J line (divergence of %D from %K). J can go beyond [0, 100].
+    An exactly zero trailing high–low range uses Float64 machine epsilon,
+    yielding fast %K of zero when the close equals the flat price. Every
+    nonzero range keeps its original value, including sub-epsilon ranges.
 
     Sources:
         https://www.prorealcode.com/prorealtime-indicators/kdj/
@@ -90,12 +94,8 @@ def kdj(
         highest_high = rolling_extreme(h_arr, _length, True)[0]
         lowest_low = rolling_extreme(l_arr, _length, False)[0]
 
-        # Fast %K — OLD uses non_zero_range(highest_high, lowest_low): the raw
-        # range, with sys.float_info.epsilon added to EVERY element only if any
-        # element is exactly zero (common in crypto where high == low).
-        denom = highest_high - lowest_low
-        if np.any(denom == 0.0):
-            denom = denom + np.finfo(np.float64).eps
+        # A later flat window must leave earlier fast %K values unchanged.
+        denom = nb_non_zero_range(highest_high, lowest_low)
         fastk = 100.0 * (c_arr - lowest_low) / denom
 
         # Smooth with RMA

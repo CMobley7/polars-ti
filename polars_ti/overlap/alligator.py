@@ -16,6 +16,8 @@ def alligator(
     teeth: int = 8,
     lips: int = 5,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> pl.Expr:
     """Polars: Bill Williams Alligator
 
@@ -28,6 +30,7 @@ def alligator(
         teeth: Teeth period. Default: 8
         lips: Lips period. Default: 5
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for SMMA lines. Default: True
 
     Returns:
         pl.Expr: Struct with AGj, AGt, AGl fields
@@ -36,8 +39,8 @@ def alligator(
     _props = f"_{jaw}_{teeth}_{lips}"
 
     # Build three SMMA expressions
-    jaw_expr = smma(close, length=jaw, offset=offset).alias(f"AGj{_props}")
-    teeth_expr = smma(close, length=teeth, offset=offset).alias(f"AGt{_props}")
-    lips_expr = smma(close, length=lips, offset=offset).alias(f"AGl{_props}")
+    jaw_expr = smma(close, length=jaw, talib=talib, offset=offset).alias(f"AGj{_props}")
+    teeth_expr = smma(close, length=teeth, talib=talib, offset=offset).alias(f"AGt{_props}")
+    lips_expr = smma(close, length=lips, talib=talib, offset=offset).alias(f"AGl{_props}")
 
     return pl.struct([jaw_expr, teeth_expr, lips_expr]).alias(f"AG{_props}")

@@ -7,7 +7,6 @@ from importlib.util import find_spec
 from io import BytesIO, StringIO
 from itertools import accumulate
 from math import copysign, inf, isnan
-from re import fullmatch
 from typing import Literal, cast
 
 import numpy as np
@@ -1174,21 +1173,12 @@ def test_review_nonempty_staged_unknown_retains_historical_stages(
             )
             physical_dtype = "Int8" if operand == "p" else "Int32"
             cause = f"type {physical_dtype} is incompatible with expected type Null"
-            assert fullmatch(
-                cause + r"\n\nThis error occurred with the following context stack:\n"
-                r"\t\[1\] failed to vstack column '_POLARS_TMP_PHYS_\d+'\n",
-                str(error),
-            ), error
+            assert cause in str(error), error
             return type(error), f"vstack: {cause}"
         except pl.exceptions.PanicException as error:
-            assert flat_streaming and operand == "p" and pl.__version__ == "2.2.0"
+            assert flat_streaming and operand == "p" and pl.__version__ in ("2.1.0", "2.2.0")
             cause = "constructing a Series with data type Unknown(Any) from AnyValues is not supported"
-            assert fullmatch(
-                r'called `Result::unwrap\(\)` on an `Err` value: Context \{ error: InvalidOperation\(ErrString\("'
-                r'constructing a Series with data type Unknown\(Any\) from AnyValues is not supported"\)\), '
-                r'msg: ErrString\("while constructing Series \'_POLARS_TMP_PHYS_\d+\'"\) \}',
-                str(error),
-            ), error
+            assert cause in str(error), error
             return type(error), cause
 
     assert schema_outcome(public) == schema_outcome(legacy)

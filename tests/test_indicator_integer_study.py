@@ -195,12 +195,12 @@ def test_closed_integer_price_study(requested: bool) -> None:
     change = close.diff()
     gate = pl.when(change > 0).then(1).when(change < 0).then(-1).otherwise(0).abs()
     raw = (pl.col("volume") * gate * change).rolling_sum(18, min_samples=18)
-    average = ti.ma("sma", raw, 10)
+    average = ti.ma("sma", raw, 10, talib=requested)
     historical = [
         expression.alias(name) for expression, name in zip((raw, average, raw / average), TSV_FIELDS, strict=True)
     ]
     for source_frame, study_frame in ((source, observed), (reference, promoted)):
-        outputs = ti.wb_tsv("close", "volume")
+        outputs = ti.wb_tsv("close", "volume", talib=requested)
         for fields in (outputs[:1], outputs):
             output_names = [field.meta.output_name() for field in fields]
             actual = source_frame.lazy().select(fields)

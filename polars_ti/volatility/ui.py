@@ -13,11 +13,11 @@ from polars_ti.utils._price import integral_prices
 from polars_ti.utils._validate import v_expr
 
 
-def _ulcer_rms(squares: pl.Expr, length: int, everget: bool) -> pl.Expr:
+def _ulcer_rms(squares: pl.Expr, length: int, everget: bool, *, talib: bool = True) -> pl.Expr:
     if everget:
         from polars_ti.overlap.sma import sma
 
-        reduced = sma(squares, length=length)
+        reduced = sma(squares, length=length, talib=talib)
     else:
         reduced = squares.rolling_sum(window_size=length, min_samples=length)
     return (reduced / pl.lit(length)).sqrt()
@@ -29,6 +29,8 @@ def ui(
     scalar: float = 100.0,
     everget: bool = False,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> pl.Expr:
     """Polars: Ulcer Index (UI)
 
@@ -46,6 +48,8 @@ def ui(
         scalar: Scale factor. Default: 100.0
         everget: Use TradingView's Everget SMA instead of SUM. Default: False
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for Everget SMA when
+            everget=True. Default: True
 
     Returns:
         pl.Expr: UI expression
@@ -67,7 +71,7 @@ def ui(
     difference = (movement_integer(close_expr, eligible) - peak).cast(pl.Float64)
     exact = pl.lit(scalar) * difference / peak
     squares = movement_result(eligible, exact * exact, downside * downside)
-    result = _ulcer_rms(squares, length, everget)
+    result = _ulcer_rms(squares, length, everget, talib=talib)
 
     scale = float(scalar) if isinstance(scalar, Real) else float("nan")
     # Eligible differences and nonsingular ratios are bounded by 2**64.
@@ -75,7 +79,7 @@ def ui(
     if isfinite(scale) and abs(scale) > 2.0**400:
         mantissa, exponent = frexp(scale)
         normalized = pl.lit(mantissa) * difference / peak
-        adjusted = _ulcer_rms(normalized * normalized, length, everget)
+        adjusted = _ulcer_rms(normalized * normalized, length, everget, talib=talib)
         if exponent == 1024:
             adjusted = adjusted * 2.0
             exponent -= 1

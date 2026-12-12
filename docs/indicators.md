@@ -114,7 +114,7 @@ for the full rules and examples.
 
 | Function | Outputs | TA-Lib | Description |
 | :--- | :---: | :---: | :--- |
-| `dsp` | 1 | — | Detrended Synthetic Price (DSP) |
+| `dsp` | 1 | ✓ | Detrended Synthetic Price (DSP) |
 | `ebsw` | 1 | — | Even Better SineWave (EBSW) |
 | `ht_dcperiod` | 1 | ✓ | Hilbert Transform Dominant Cycle Period (HT_DCPERIOD) |
 | `ht_dcphase` | 1 | ✓ | Hilbert Transform Dominant Cycle Phase (HT_DCPHASE) |
@@ -128,7 +128,7 @@ for the full rules and examples.
 
 | Function | Outputs | TA-Lib | Description |
 | :--- | :---: | :---: | :--- |
-| `ao` | 1 | — | Awesome Oscillator (AO) |
+| `ao` | 1 | ✓ | Awesome Oscillator (AO) |
 | `apo` | 1 | ✓ | Absolute Price Oscillator (APO) |
 | `bias` | 1 | — | Bias (BIAS) |
 | `bop` | 1 | ✓ | Balance of Power (BOP) |
@@ -137,19 +137,19 @@ for the full rules and examples.
 | `cfo` | 1 | ✓ | Chande Forecast Oscillator (CFO) |
 | `cg` | 1 | — | Center of Gravity (CG) |
 | `cmo` | 1 | ✓ | Chande Momentum Oscillator (CMO) |
-| `coppock` | 1 | — | Coppock Curve (COPC) |
+| `coppock` | 1 | ✓ | Coppock Curve (COPC) |
 | `crsi` | 1 | ✓ | Connors Relative Strength Index (CRSI) |
 | `cti` | 1 | — | Correlation Trend Indicator (CTI) |
 | `dm` | 2 | ✓ | Directional Movement (DM) |
 | `er` | 1 | — | Efficiency Ratio (ER) |
-| `eri` | 2 | — | Elder Ray Index (ERI) |
+| `eri` | 2 | ✓ | Elder Ray Index (ERI) |
 | `exhc` | 2 | — | Exhaustion Count (EXHC) |
 | `fisher` | 2 | — | Fisher Transform (FISHT) |
 | `fosc` | 1 | ✓ | Forecast Oscillator (FOSC) |
 | `imi` | 1 | — | Intraday Momentum Index (IMI) |
 | `inertia` | 1 | ✓ | Inertia (INERTIA) |
 | `kdj` | 3 | — | KDJ |
-| `kst` | 2 | — | Know Sure Thing (KST) |
+| `kst` | 2 | ✓ | Know Sure Thing (KST) |
 | `lrsi` | 1 | — | Laguerre RSI (LRSI) |
 | `macd` | 3 | ✓ | Moving Average Convergence Divergence (MACD) |
 | `mom` | 1 | ✓ | Momentum (MOM) |
@@ -158,7 +158,7 @@ for the full rules and examples.
 | `ppo` | 3 | ✓ | Percentage Price Oscillator (PPO) |
 | `psl` | 1 | — | Psychological Line (PSL) |
 | `qqe` | 4 | ✓ | Quantitative Qualitative Estimation (QQE) |
-| `rmi` | 1 | — | Relative Momentum Index (RMI) |
+| `rmi` | 1 | ✓ | Relative Momentum Index (RMI) |
 | `roc` | 1 | ✓ | Rate of Change (ROC) |
 | `rocp` | 1 | ✓ | Rate of Change Percentage (ROCP) |
 | `rocr` | 1 | ✓ | Rate of Change Ratio (ROCR) |
@@ -170,9 +170,9 @@ for the full rules and examples.
 | `smc` | 7 | ✓ | Smart Money Concept (SMC) |
 | `smc_sweep` | 1 | — | Smart Money Concept Liquidity Sweep (SMC_SWEEP) |
 | `smi` | 3 | ✓ | SMI Ergodic Indicator (SMI) |
-| `squeeze` | 4 | — | Squeeze (SQZ) |
-| `squeeze_pro` | 6 | — | Squeeze PRO (SQZPRO) |
-| `stc` | 3 | — | Schaff Trend Cycle (STC) |
+| `squeeze` | 4 | ✓ | Squeeze (SQZ) |
+| `squeeze_pro` | 6 | ✓ | Squeeze PRO (SQZPRO) |
+| `stc` | 3 | ✓ | Schaff Trend Cycle (STC) |
 | `stoch` | 3 | ✓ | Stochastic Oscillator (STOCH) |
 | `stochf` | 2 | ✓ | Fast Stochastic Oscillator (STOCHF) |
 | `stochrsi` | 2 | ✓ | Stochastic RSI (STOCHRSI) |
@@ -181,7 +181,7 @@ for the full rules and examples.
 | `trixh` | 3 | ✓ | TRIX Histogram (TRIXH) |
 | `tsi` | 2 | ✓ | True Strength Index (TSI) |
 | `uo` | 1 | ✓ | Ultimate Oscillator (UO) |
-| `vwmacd` | 3 | — | Volume Weighted MACD (VWMACD) |
+| `vwmacd` | 3 | ✓ | Volume Weighted MACD (VWMACD) |
 | `willr` | 1 | ✓ | Williams %R (WILLR) |
 
 `rsi("close", length=3, wilder=True)` publishes `RSI_3_wilder` after
@@ -193,7 +193,7 @@ returns half the scale. The calculation is the same on every installation.
 
 | Function | Outputs | TA-Lib | Description |
 | :--- | :---: | :---: | :--- |
-| `alligator` | 3 | — | Bill Williams Alligator |
+| `alligator` | 3 | ✓ | Bill Williams Alligator |
 | `alma` | 1 | — | Arnaud Legoux Moving Average (ALMA) |
 | `avgprice` | 1 | ✓ | Average Price (AVGPRICE) |
 | `dema` | 1 | ✓ | Double Exponential Moving Average (DEMA) |
@@ -342,9 +342,9 @@ for window masks, offsets and the combined multiplier and degree names.
 | `trama` | 1 | — | Trend Regulated Adaptive Moving Average (TRAMA) |
 | `trendflex` | 1 | — | TrendFlex |
 | `tsignals` | 4 | — | Trend Signals |
-| `ttm_trend` | 1 | — | TTM Trend |
+| `ttm_trend` | 1 | ✓ | TTM Trend |
 | `vhf` | 1 | — | Vertical Horizontal Filter (VHF) |
-| `vortex` | 2 | — | Vortex Indicator |
+| `vortex` | 2 | ✓ | Vortex Indicator |
 | `xsignals` | 4 | — | Cross Signals (XSIGNALS) |
 | `zigzag` | 3 | — | ZigZag |
 
@@ -357,7 +357,7 @@ for window masks, offsets and the combined multiplier and degree names.
 | `atr` | 1 | ✓ | Average True Range (ATR) |
 | `atrts` | 1 | ✓ | ATR Trailing Stop (ATRTS) |
 | `avolume` | 1 | — | Annualised Historical Volatility (AVOLUME / tulipy: VOLATILITY) |
-| `avsl` | 1 | — | Anti-Volume Stop Loss (AVSL) |
+| `avsl` | 1 | ✓ | Anti-Volume Stop Loss (AVSL) |
 | `bbands` | 5 | ✓ | Bollinger Bands (BBANDS) |
 | `chandelier_exit` | 3 | ✓ | Chandelier Exit (CHDLREXT) |
 | `cvi` | 1 | — | Chaikins Volatility (CVI) |
@@ -373,7 +373,7 @@ for window masks, offsets and the combined multiplier and degree names.
 | `rvi` | 1 | ✓ | Relative Volatility Index (RVI) |
 | `thermo` | 4 | ✓ | Elders Thermometer (THERMO) |
 | `true_range` | 1 | ✓ | True Range |
-| `ui` | 1 | — | Ulcer Index (UI) |
+| `ui` | 1 | ✓ | Ulcer Index (UI) |
 
 `bbands(mamode="sma")` selects the center of the Bollinger Bands. The
 width uses the standard deviation of raw closes. See the
@@ -391,21 +391,21 @@ backend routing, result names and examples.
 | `cmf` | 1 | — | Chaikin Money Flow (CMF) |
 | `efi` | 1 | ✓ | Elder's Force Index (EFI) |
 | `emv` | 1 | — | Ease of Movement (EMV) — raw/Tulip variant |
-| `eom` | 1 | — | Ease of Movement (EOM) |
+| `eom` | 1 | ✓ | Ease of Movement (EOM) |
 | `kvo` | 2 | ✓ | Klinger Volume Oscillator (KVO) |
 | `marketfi` | 1 | — | Market Facilitation Index (MARKETFI) |
 | `mfi` | 1 | ✓ | Money Flow Index (MFI) |
 | `nvi` | 1 | — | Negative Volume Index (NVI) |
 | `obv` | 1 | ✓ | On Balance Volume (OBV) |
-| `pvi` | 2 | — | Positive Volume Index (PVI) |
+| `pvi` | 2 | ✓ | Positive Volume Index (PVI) |
 | `pvo` | 3 | ✓ | Percentage Volume Oscillator (PVO) |
 | `pvol` | 1 | — | Price-Volume (PVOL) |
 | `pvr` | 1 | — | Price Volume Rank (PVR) |
 | `pvt` | 1 | — | Price-Volume Trend (PVT) |
 | `vfi` | 1 | — | Volume Flow Indicator (VFI) |
-| `vhm` | 1 | — | Volume Heatmap (VHM) |
+| `vhm` | 1 | ✓ | Volume Heatmap (VHM) |
 | `vosc` | 1 | — | Volume Oscillator (VOSC) |
-| `vwap` | 1 | — | Volume Weighted Average Price (VWAP) |
-| `vwma` | 1 | — | Volume Weighted Moving Average (VWMA) |
+| `vwap` | 1 | ✓ | Volume Weighted Average Price (VWAP) |
+| `vwma` | 1 | ✓ | Volume Weighted Moving Average (VWMA) |
 | `wad` | 1 | — | Williams Accumulation/Distribution (WAD) |
-| `wb_tsv` | 3 | — | Time Segmented Value (TSV) |
+| `wb_tsv` | 3 | ✓ | Time Segmented Value (TSV) |

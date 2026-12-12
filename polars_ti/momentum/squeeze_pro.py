@@ -25,6 +25,8 @@ def squeeze_pro(
     use_tr: bool = True,
     asint: bool = True,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Squeeze PRO (SQZPRO)
 
@@ -51,13 +53,15 @@ def squeeze_pro(
         use_tr (bool): Use True Range for Keltner Channels. Default: True
         asint (bool): Use integers instead of bool. Default: True
         offset (int): How many periods to offset the result. Default: 0
+        talib (bool): If True and TA-Lib installed, uses TA-Lib for Bollinger Bands
+            SMA center and Keltner Channels (including True Range). Default: True
 
     Returns:
         pl.Expr: Struct with Float64 SQZPRO momentum and nullable SQZPRO_ON_WIDE,
             SQZPRO_ON_NORMAL, SQZPRO_ON_NARROW, SQZPRO_OFF and SQZPRO_NO flags.
             Each flag requires the observed, finite bounds it compares.
     """
-    from polars_ti.volatility.bbands import bbands
+    from polars_ti.volatility.bbands import _native_width_sma_bbands
     from polars_ti.volatility.kc import kc
     from polars_ti.momentum.mom import mom
     from polars_ti.ma import ma
@@ -77,7 +81,7 @@ def squeeze_pro(
     _props += f"_{bb_length}_{bb_std}_{kc_length}_{kc_scalar_wide}_{kc_scalar_normal}_{kc_scalar_narrow}"
 
     # Calculate Bollinger Bands
-    bb_struct = bbands(close_expr, length=bb_length, std=bb_std, talib=False, offset=0)
+    bb_struct = _native_width_sma_bbands(close_expr, length=bb_length, std=bb_std, offset=0, center_talib=talib)
     bb_lower_name = f"BBL_{bb_length}_{bb_std}"
     bb_upper_name = f"BBU_{bb_length}_{bb_std}"
 
@@ -89,7 +93,7 @@ def squeeze_pro(
             length=kc_length,
             scalar=scalar,
             mamode=mamode,
-            talib=True,
+            talib=talib,
             tr=use_tr,
             offset=0,
         )
@@ -105,7 +109,7 @@ def squeeze_pro(
     combined = pl.struct(
         bb_struct.alias("_bb"),
         *(channel.alias(label) for channel, label in zip(channels, channel_names, strict=True)),
-        *observation_inputs(high_expr, low_expr, close_expr, use_tr=use_tr),
+        *observation_inputs(high_expr, low_expr, close_expr, use_tr=use_tr, talib=talib),
         sqz_val.alias("_momentum"),
     )
 

@@ -14,6 +14,8 @@ def coppock(
     fast: int = 11,
     slow: int = 14,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> PlExpr:
     """Polars: Coppock Curve (COPC)
 
@@ -29,6 +31,7 @@ def coppock(
         fast: Fast ROC period. Default: 11
         slow: Slow ROC period. Default: 14
         offset: Shift result. Default: 0
+        talib: If True and TA-Lib installed, uses TA-Lib for WMA smoothing. Default: True
 
     Returns:
         pl.Expr: Coppock Curve expression
@@ -49,7 +52,7 @@ def coppock(
     total_roc = roc_fast + roc_slow
 
     # Coppock = WMA(total_roc, length)
-    coppock_expr = wma(total_roc, length=length, offset=0)
+    coppock_expr = wma(total_roc, length=length, talib=talib, offset=0)
 
     if offset != 0:
         coppock_expr = coppock_expr.shift(offset)
