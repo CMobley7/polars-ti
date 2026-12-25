@@ -1,11 +1,14 @@
 """Find finite runs for explicitly restarted recurrences."""
 
 from collections.abc import Callable
+from functools import partial
 from typing import Literal
 
 import numpy as np
+import polars as pl
 
 from polars_ti.utils._prefix import FloatArray
+from polars_ti.utils._price import legacy_float_array
 
 GapPolicy = Literal["legacy", "restart"]
 
@@ -49,3 +52,12 @@ def run_finite_spans(values: FloatArray, minimum: int, compute: Callable[[FloatA
         if int(stop - start) >= minimum:
             result[start:stop] = compute(values[start:stop])
     return result
+
+
+def c_span_result(compute: Callable[..., FloatArray], source: pl.Series, length: int) -> pl.Series:
+    """Run a C window function on each stretch of finite prices separately.
+
+    For functions with running sums, where one missing price would blank every
+    later row. Rows without a complete window are NaN, as in the native kernels.
+    """
+    return pl.Series(run_finite_spans(legacy_float_array(source), length, partial(compute, timeperiod=length)))

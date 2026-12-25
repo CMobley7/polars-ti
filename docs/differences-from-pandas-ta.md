@@ -130,6 +130,7 @@ here on purpose.
 | `MASSI_9_25` | NaN-skipping cascaded EMA (more canonical than the old nested TA-Lib EMA) |
 | `OBVe_4`, `OBVe_12` | canonical `OBV[0]=0` seed (old `signed_series` ignored its `initial` arg) |
 | `VHM_610` | proper **rolling** standard deviation. The old code called `pstdev(volume, slength)`, but `statistics.pstdev`'s 2nd argument is the assumed *mean*, not a window — so the old denominator was a single ~3.9M constant for the whole series. |
+| `CTI_*`, `linreg(r=True)` on constant prices | 0. pandas-ta divides the rounding residue of its sums by the machine epsilon and prints an arbitrary number, for example 65,536 for a constant price of 100.1. |
 | `ABER_ATR/SG/XG_5_15` | native ATR bands. The old "native" golden actually held TA-Lib ATR values (a talib non-propagation bug); Polars-TI's native path is true pandas-ta semantics. |
 
 ### 4c. Native vs TA-Lib paths (`talib=` flag)
@@ -152,6 +153,10 @@ moving average and first publishes at run index `length - 1`. TA-Lib seeds
 from the preceding price and first publishes at run index `length` with its
 default unstable period. The different initial states explain the divergence
 in `tests/test_talib_parity.py` (`TALIB_DIVERGENCE`).
+
+`hma`, `skew` and `kurtosis` take TA-Lib's function by default, with
+[accepted differences](talib.md#accepted-differences) from the native values.
+`talib=False` keeps the native calculation.
 
 ### 4d. Renames / struct outputs
 
@@ -428,3 +433,14 @@ Local Z-score uses round-trip float names for nearby multipliers. Adjusted
 EMA uses relative finite observation positions, carries the result across
 missing bars and waits for a complete SMA seed when requested.
 [November correctness and migration note](upstream/2026-11-19-indicator-correctness.md)
+
+## December 2026 missing prices and drawdowns
+
+Two native results were wrong and now agree with pandas-ta again:
+
+- `cti` and `linreg(r=True)` printed 0 for windows with a missing or infinite price.
+  These rows are now missing. No other LINREG output changes.
+- `ui` subtracted old squares from a running sum. Where no drawdown was left, the
+  rounding residue gave NaN or up to about 1e-8 instead of 0. Each window is now summed
+  from its own squares. Other values moved by less than 1e-10 in the tests.
+  `everget=True` is unchanged.

@@ -80,7 +80,8 @@ def ma(
         name: One of the Available MAs. Default: "ema"
         source: Column name or pl.Expr for the source data
         length: Rolling window period. Default: 10
-        talib: If True and TA-Lib is installed, uses TA-Lib. Default: True
+        talib: If True and TA-Lib is installed, uses TA-Lib. hma is always
+            native here. Default: True
 
     Kwargs:
         Any additional kwargs the MA may require (offset, asc, etc.)
@@ -117,6 +118,10 @@ def ma(
         "vidya",
     ):
         call_kwargs["talib"] = talib
+    elif name == "hma":
+        # Indicators smooth differences and volume with this average. There the
+        # residue in the C running sums can exceed the values themselves.
+        call_kwargs["talib"] = False
 
     # Add presma param only for MAs that support it (ema, rma, t3, tema)
     # T3 and TEMA forward presma to their internal EMA calls

@@ -10,6 +10,7 @@ from polars_ti._typing import (
     np_floating,
     np_integer,
 )
+from polars_ti.maps import Imports
 
 
 def is_percent(x: IntFloat) -> bool:
@@ -173,6 +174,28 @@ def v_series(series, length: Optional[IntFloat] = 0):
 def v_talib(var: bool) -> bool:
     """Returns True by default"""
     return partial(v_bool, default=True)(var=var)
+
+
+def v_talib_route(talib: bool | None, supported: bool, limits: str) -> bool:
+    """Decide whether TA-Lib calculates a setting that its function may not cover.
+
+    Args:
+        talib: None takes TA-Lib where it covers the setting, True requires it,
+            False takes the native route.
+        supported: Whether the TA-Lib function covers the setting.
+        limits: The covered range and the given setting, for the error message.
+
+    Returns:
+        True if TA-Lib calculates the setting, always False without TA-Lib.
+
+    Raises:
+        ValueError: If talib is True and the installed TA-Lib does not cover the setting.
+    """
+    if talib is False or not Imports["talib"]:
+        return False
+    if talib is True and not supported:
+        raise ValueError(f"talib=True needs {limits}")
+    return supported
 
 
 def v_tradingview(var: bool) -> bool:

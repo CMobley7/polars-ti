@@ -37,6 +37,8 @@ EXPECTED_DTYPE_PAIRS: dict[Leaf, tuple[pl.DataType, pl.DataType]] = {
     ("THERMO_20_2_0.5", "thermo"): (pl.UInt8, pl.Float64),
     ("TSV_18_10", None): (pl.Int64, pl.Float64),
 }
+# TA-Lib MIN and MAX publish Float64 bands for every price type.
+ACCELERATED_FLOAT_LEAVES: set[Leaf] = {("DC_20_20", "DCL_20_20"), ("DC_20_20", "DCU_20_20")}
 MISSING_SPECS = ("beta", "correl", "long_run", "mavp", "short_run", "tsignals", "xsignals")
 
 
@@ -241,7 +243,8 @@ def test_closed_integer_price_study(requested: bool) -> None:
     assert numerics == FINITE_RESIDUALS
     assert (len({outer for outer, _ in numerics}), len(numerics)) == (2, 2)
     assert nan_masks == EXPECTED_NAN_MASKS
-    assert dtype_pairs == EXPECTED_DTYPE_PAIRS
+    accelerated = ACCELERATED_FLOAT_LEAVES if requested else set()
+    assert dtype_pairs == {leaf: pair for leaf, pair in EXPECTED_DTYPE_PAIRS.items() if leaf not in accelerated}
     _study_field_references(source, observed, requested)
 
 

@@ -26,9 +26,25 @@ import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr
-from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.maps import Imports
+from polars_ti.utils._prefix import FloatArray, run_after_prefix
 from polars_ti.utils._price import legacy_float_array
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._validate import v_expr, v_talib
+
+
+def _talib_ha(arrays: tuple[FloatArray, ...]) -> tuple[FloatArray, ...]:
+    """Run C HA and leave the high and low missing beside its missing open or close.
+
+    A missing candle ends the recursive open for good. C comparisons ignore the
+    NaN and would publish the raw high and low instead.
+    """
+    from talib import HA
+
+    ha_open, ha_high, ha_low, ha_close = HA(*arrays)
+    missing = np.isnan(ha_open) | np.isnan(ha_close)
+    ha_high[missing] = np.nan
+    ha_low[missing] = np.nan
+    return ha_open, ha_high, ha_low, ha_close
 
 
 def ha(
@@ -37,6 +53,8 @@ def ha(
     low: IntoExpr,
     close: IntoExpr,
     offset: int = 0,
+    *,
+    talib: bool = True,
 ) -> pl.Expr:
     """Polars: Heikin-Ashi Candles
 
@@ -59,6 +77,7 @@ def ha(
         low: Column name or pl.Expr for 'low' prices
         close: Column name or pl.Expr for 'close' prices
         offset: Shift result by N periods. Default: 0
+        talib: If True and TA-Lib is installed, uses TA-Lib. Default: True
 
     Returns:
         pl.Expr: Struct expression with HA_open, HA_high, HA_low, HA_close
@@ -69,6 +88,7 @@ def ha(
     close_expr = v_expr(close)
 
     _offset = offset
+    use_talib = Imports["talib"] and v_talib(talib)
 
     def compute_ha(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
@@ -78,7 +98,9 @@ def ha(
         np_close = legacy_float_array(df["_close"])
 
         ha_open, ha_high, ha_low, ha_close = run_after_prefix(
-            (np_open, np_high, np_low, np_close), lambda arrays: np_ha(*arrays), outputs=4
+            (np_open, np_high, np_low, np_close),
+            _talib_ha if use_talib else lambda arrays: np_ha(*arrays),
+            outputs=4,
         )
 
         if _offset != 0:
@@ -127,7 +149,7 @@ def ha_apply(df: pl.DataFrame, **kwargs) -> pl.DataFrame:
 
     Args:
         df: Polars DataFrame with OHLC columns
-        **kwargs: Column names (open_, high, low, close)
+        **kwargs: Column names (open_, high, low, close) and talib, as in ha
 
     Returns:
         pl.DataFrame: Original DataFrame with HA columns added
@@ -137,6 +159,6 @@ def ha_apply(df: pl.DataFrame, **kwargs) -> pl.DataFrame:
     low = kwargs.get("low", "low")
     close = kwargs.get("close", "close")
 
-    ha_struct = df.select(ha(open_, high, low, close))
+    ha_struct = df.select(ha(open_, high, low, close, talib=kwargs.get("talib", True)))
     ha_df = ha_struct.unnest("HA")
     return df.hstack(ha_df)

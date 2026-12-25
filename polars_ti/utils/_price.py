@@ -222,10 +222,37 @@ def c_price_array(
     """Preserve C parameter validation on an empty public price projection."""
     if arrays[0].size:
         return compute(*arrays, *periods, **named_periods)
-    # Python 0.8.3 returns immediately for zero rows. Use one finite bar so C
+    # The Python binding returns immediately for zero rows. Use one finite bar so C
     # owns range validation and Python still converts each parameter once.
     probe = np.zeros(1, dtype=np.float64)
     return compute(*(probe,) * len(arrays), *periods, **named_periods)[:0]
+
+
+def null_incomplete_windows(result: pl.Series, length: int, *sources: pl.Series) -> pl.Series:
+    """Report null where Polars rolling expressions do: short windows and windows holding a null."""
+    for source in sources:
+        nulls = source.is_null().cast(pl.Int64).rolling_sum(length, min_samples=length)
+        result = result.set(nulls.is_null() | (nulls > 0), None)
+    return result
+
+
+def c_window_result(
+    compute: Callable[..., NDArray[np.float64]], sources: tuple[pl.Series, ...], length: int
+) -> pl.Series:
+    """Run a C window function and restore the rows that native windows leave missing.
+
+    Only for functions whose complete windows do not depend on older rows. C can
+    print a number for a window that holds a missing input, so those rows are
+    blanked from the input positions alone. No published number is altered.
+    """
+    # These copies keep C away from the caller's buffers.
+    arrays = tuple(legacy_float_array(source) for source in sources)
+    result = pl.Series(c_price_array(compute, arrays, timeperiod=length))
+    if not any(source.has_nulls() for source in sources) and not any(np.isnan(array).any() for array in arrays):
+        # Complete inputs leave only the short windows at the start missing.
+        return result.set(pl.int_range(len(result), eager=True) < length - 1, None)
+    missing = pl.Series(np.isnan(arrays).any(axis=0)).cast(pl.Int64).rolling_sum(length, min_samples=length)
+    return null_incomplete_windows(result.set((missing > 0).fill_null(False), _NAN), length, *sources)
 
 
 def c_period(

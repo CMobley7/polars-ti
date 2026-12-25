@@ -70,7 +70,11 @@ def nb_linreg(
                 result[i] = scaled_correlation
                 continue
             denominator = x_variation * length * variance[i]
-            result[i] = covariance[i] / np.sqrt(denominator) if denominator > 0 else 0.0
+            # A window with a missing price has a NaN variance and stays missing.
+            if denominator > 0:
+                result[i] = covariance[i] / np.sqrt(denominator)
+            elif denominator == 0:
+                result[i] = 0.0
         else:
             endpoint = length + 1 if tsf else length
             result[i] = mean[i] + gradient * (endpoint - x_mean)
@@ -104,7 +108,8 @@ def linreg(
         angle: If True, returns the slope angle in radians. Default: False
         degrees: If True, returns angle in degrees. Default: False
         intercept: If True, returns the intercept. Default: False
-        r: If True, returns correlation 'r'. Default: False
+        r: If True, returns correlation 'r': 0 for constant prices, missing
+            for windows with a missing price. Default: False
         slope: If True, returns the slope. Default: False
         tsf: If True, returns Time Series Forecast. Default: False
 

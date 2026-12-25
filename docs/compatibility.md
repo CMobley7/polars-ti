@@ -7,7 +7,7 @@
 | NumPy | 2.5.5 | 2.5.5 |
 | Numba | 0.68.1 | 0.68.1 |
 | SciPy | 1.18.1 | 1.18.1 |
-| TA-Lib (optional) | 0.8.3.post1 | Python module 0.8.3, C 0.8.3 in the tested Linux wheels |
+| TA-Lib (optional) | 0.8.4 | Python module 0.8.4, C 0.8.4 in the tested Linux wheels |
 
 Upgrading the development environment does not require users to adopt its exact
 Python or Polars version. `pyproject.toml` declares the supported range;
@@ -209,7 +209,14 @@ expression.
 
 ## Optional dependencies
 
-The optional extra installs TA-Lib 0.8.3.post1. On the tested CPython 3.12–3.14 manylinux x86-64 wheels, the module reports 0.8.3 and the extension statically links C 0.8.3. PyPI publishes wheels for this release. It has no source distribution, so an environment without a compatible wheel cannot automatically build the extra from PyPI. The tagged upstream source can use its pinned C source or a separately installed C library.
+The optional extra installs TA-Lib 0.8.4. On the CPython 3.12–3.14 manylinux x86-64 wheels, the module reports 0.8.4 and the extension statically links C 0.8.4. PyPI publishes wheels and a source distribution for this release; the source distribution is not tested here.
+
+Moving from TA-Lib 0.8.3.post1 to 0.8.4 changes these results of the existing routes. In the comparison of all other indicators every value and missing row was identical.
+
+- `cci` moves in its last digits: by less than 1e-6 in the tested data, most on high prices with small moves and after an extreme bar.
+- `uo` no longer loses its value after a bar about 1e12 times larger than its neighbours.
+- `bbands`, `stoch`, `stochf`, `apo` and `ppo` reject periods above 10,000 with `TA_BAD_PARAM`. The native route still accepts them.
+- `cdl_ladderbottom`, `cdl_identical3crows`, `cdl_gapsidesidewhite` and `cdl_mathold` no longer report a pattern when a single price of one of its candles is missing. Complete candles and candles without any price give the same result as before.
 
 Accelerated RSI now publishes 50 on a flat price run after warm-up. It also publishes 50 after an interior gap poisons the legacy C recurrence. A strategy that entered below 30 can therefore lose an entry it previously took. QQE and StochRSI consume the new RSI values. The optional Wilder mode and native RSI retain their existing behavior. The new EMA recurrence and directional indicators can change last bits. Setting TA-Lib's automatic stabilization changes the first published row according to the function and period. For length 3, the four- and eight-digit settings first publish EMA at rows 17 and 31, RSI at 33 and 60, and KAMA at 103 and 203, counting from zero on finite data.
 

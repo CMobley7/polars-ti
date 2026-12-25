@@ -8,9 +8,10 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._gap_restart import c_span_result
 from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import needs_scaling, rolling_extreme, rolling_moments, scaled_window_moments
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._validate import v_expr, v_pos_int, v_talib_route
 
 
 @njit(cache=True)
@@ -34,28 +35,40 @@ def skew(
     close: IntoExpr,
     length: int = 30,
     offset: int = 0,
+    *,
+    talib: bool | None = None,
 ) -> pl.Expr:
     """Polars: Rolling Skew
 
     Calculates Fisher's skewness over a rolling period.
-    Uses Numba @njit kernel for high performance.
+    The native route is a Numba kernel.
 
     Args:
         close: Column name or pl.Expr for 'close' prices
         length: Rolling window period. Default: 30
         offset: Shift result by N periods. Default: 0
+        talib: None uses TA-Lib, if installed, for lengths from 3 to 100,000 and
+            the native route otherwise. True raises an error for other lengths,
+            False is always native. Constant prices give 0 with TA-Lib and NaN
+            natively. Default: None
 
     Returns:
         pl.Expr: Skew expression
     """
+    length = v_pos_int(length, "length")
     close_expr = v_expr(close)
     if close_expr is None:
         return None
 
     _length = length
+    use_talib = v_talib_route(talib, 3 <= length <= 100_000, f"3 <= length <= 100000, got {length}")
 
     def compute_skew(s: pl.Series) -> pl.Series:
-        """Compute skew using Numba kernel."""
+        """Compute skew with TA-Lib or the Numba kernel."""
+        if use_talib:
+            from talib import SKEW
+
+            return c_span_result(SKEW, s, _length)
         arr = legacy_float_array(s)
         result = nb_skew(arr, _length)
         return pl.Series(result)

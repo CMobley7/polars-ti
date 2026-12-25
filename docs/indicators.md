@@ -108,7 +108,7 @@ for the full rules and examples.
 | `cdl_upsidegap2crows` | 1 | ✓ | Candle Pattern - Upside Gap Two Crows. |
 | `cdl_xsidegap3methods` | 1 | ✓ | Candle Pattern - Upside/Downside Gap Three Methods. |
 | `cdl_z` | 4 | — | Candle Type Z - Rolling Z-Score normalized OHLC |
-| `ha` | 4 | — | Heikin-Ashi Candles |
+| `ha` | 4 | ✓ | Heikin-Ashi Candles |
 
 ## Cycles (9)
 
@@ -139,7 +139,7 @@ for the full rules and examples.
 | `cmo` | 1 | ✓ | Chande Momentum Oscillator (CMO) |
 | `coppock` | 1 | ✓ | Coppock Curve (COPC) |
 | `crsi` | 1 | ✓ | Connors Relative Strength Index (CRSI) |
-| `cti` | 1 | — | Correlation Trend Indicator (CTI) |
+| `cti` | 1 | ✓ | Correlation Trend Indicator (CTI) |
 | `dm` | 2 | ✓ | Directional Movement (DM) |
 | `er` | 1 | — | Efficiency Ratio (ER) |
 | `eri` | 2 | ✓ | Elder Ray Index (ERI) |
@@ -194,7 +194,7 @@ returns half the scale. The calculation is the same on every installation.
 | Function | Outputs | TA-Lib | Description |
 | :--- | :---: | :---: | :--- |
 | `alligator` | 3 | ✓ | Bill Williams Alligator |
-| `alma` | 1 | — | Arnaud Legoux Moving Average (ALMA) |
+| `alma` | 1 | ✓ | Arnaud Legoux Moving Average (ALMA) |
 | `avgprice` | 1 | ✓ | Average Price (AVGPRICE) |
 | `dema` | 1 | ✓ | Double Exponential Moving Average (DEMA) |
 | `ema` | 1 | ✓ | Exponential Moving Average (EMA) |
@@ -202,9 +202,9 @@ returns half the scale. The calculation is the same on every installation.
 | `hilo` | 3 | ✓ | Gann HiLo Activator |
 | `hl2` | 1 | ✓ | HL2 - Midpoint of High and Low |
 | `hlc3` | 1 | ✓ | HLC3 - Typical Price (Average of High, Low, Close) |
-| `hma` | 1 | — | Hull Moving Average (HMA) |
+| `hma` | 1 | ✓ | Hull Moving Average (HMA) |
 | `hwma` | 1 | — | HWMA (Holt-Winter Moving Average) |
-| `ichimoku` | 5 | — | Ichimoku Kinkō Hyō |
+| `ichimoku` | 5 | ✓ | Ichimoku Kinkō Hyō |
 | `jma` | 1 | — | Jurik Moving Average (JMA) |
 | `kama` | 1 | ✓ | Kaufman's Adaptive Moving Average (KAMA) |
 | `linreg` | 1 | ✓ | Linear Regression Moving Average (LINREG) |
@@ -280,12 +280,12 @@ assert ema[4] == 6.0
 | `beta` | 1 | ✓ | Beta (BETA) |
 | `correl` | 1 | ✓ | Pearson Correlation Coefficient (CORREL) |
 | `entropy` | 1 | — | Entropy (ENTP) |
-| `kurtosis` | 1 | — | Rolling Kurtosis |
+| `kurtosis` | 1 | ✓ | Rolling Kurtosis |
 | `mad` | 1 | — | Rolling Mean Absolute Deviation |
 | `md` | 1 | — | Mean Deviation (MD) — tulipy name: MD |
 | `median` | 1 | — | Rolling Median |
 | `quantile` | 1 | — | Rolling Quantile |
-| `skew` | 1 | — | Rolling Skew |
+| `skew` | 1 | ✓ | Rolling Skew |
 | `stderr` | 1 | — | Standard Error (STDERR) |
 | `stdev` | 1 | ✓ | Rolling Standard Deviation |
 | `tos_stdevall` | 7 | — | TOS Standard Deviation All |
@@ -361,7 +361,7 @@ for window masks, offsets and the combined multiplier and degree names.
 | `bbands` | 5 | ✓ | Bollinger Bands (BBANDS) |
 | `chandelier_exit` | 3 | ✓ | Chandelier Exit (CHDLREXT) |
 | `cvi` | 1 | — | Chaikins Volatility (CVI) |
-| `donchian` | 3 | — | Donchian Channels (DC) |
+| `donchian` | 3 | ✓ | Donchian Channels (DC) |
 | `fvg` | 3 | — | Fair Value Gap (FVG) |
 | `halftrend` | 6 | ✓ | HalfTrend Indicator |
 | `hvol` | 1 | — | Historical Volatility (HVOL) |

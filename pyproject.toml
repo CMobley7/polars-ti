@@ -50,7 +50,7 @@ dependencies = [
 [project.optional-dependencies]
 talib = [
     # Qualify the wheel and its compiled core together when changing this pin.
-    "TA-Lib==0.8.3.post1",
+    "TA-Lib==0.8.4",
 ]
 full = [
     "polars-ti[test,talib]",
@@ -78,6 +78,10 @@ dev = [
     "pytest-cov",
     "ruff==0.15.14",
 ]
+
+[tool.uv]
+# Keep releases younger than seven days at the M10-27 upgrade out of the lock.
+exclude-newer = "2026-12-18T06:00:00Z"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

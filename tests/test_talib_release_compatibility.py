@@ -16,7 +16,7 @@ def test_packaged_binding_distinguishes_distribution_and_module_versions() -> No
     import talib
 
     identity = version("TA-Lib"), talib.__version__, talib.__ta_version__.split()[0]
-    assert identity in {("0.8.0", "0.8.0", b"0.8.1"), ("0.8.3.post1", "0.8.3", b"0.8.3")}
+    assert identity in {("0.8.0", "0.8.0", b"0.8.1"), ("0.8.4", "0.8.4", b"0.8.4")}
 
 
 @pytest.mark.parametrize("precision", [4, 8])

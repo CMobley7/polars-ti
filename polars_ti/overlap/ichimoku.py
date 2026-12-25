@@ -5,7 +5,8 @@
 import polars as pl
 
 from polars_ti._typing import IntoExpr
-from polars_ti.utils._validate import v_expr
+from polars_ti.utils._price import c_window_result
+from polars_ti.utils._validate import v_expr, v_pos_int, v_talib_route
 from polars_ti.overlap.midprice import midprice
 
 
@@ -20,6 +21,8 @@ def ichimoku(
     lookahead: bool = True,
     offset: int = 0,
     forward: bool = False,
+    *,
+    talib: bool | None = None,
 ) -> pl.Expr:
     """Polars: Ichimoku Kinkō Hyō
 
@@ -45,11 +48,19 @@ def ichimoku(
             ``kijun`` bars ahead (e.g. ``col.tail(kijun).shift(-1)``). Since a
             Polars expression cannot append future rows, the projection is
             exposed as row-aligned columns instead. Default: False
+        talib: None takes the Tenkan, Kijun and Senkou B midpoints from TA-Lib's
+            MIDPRICE, if installed, when all periods are from 2 to 100,000, and
+            the native route otherwise. True raises an error for other periods,
+            False is always native. The C ICHIMOKU function starts every line at
+            the slowest one. Default: None
 
     Returns:
         pl.Expr: Struct expression with ISA, ISB, ITS, IKS, optionally ICS, and
             optionally the forward-projection columns when ``forward=True``.
     """
+    tenkan = v_pos_int(tenkan, "tenkan")
+    kijun = v_pos_int(kijun, "kijun")
+    senkou = v_pos_int(senkou, "senkou")
     if not lookahead:
         include_chikou = False
 
@@ -57,10 +68,28 @@ def ichimoku(
     low_expr = v_expr(low)
     close_expr = v_expr(close)
 
-    # Tenkan-sen, Kijun-sen, Senkou Span B from midprice (native, like old)
-    tenkan_sen = midprice(high_expr, low_expr, length=tenkan, talib=False)
-    kijun_sen = midprice(high_expr, low_expr, length=kijun, talib=False)
-    senkou_b = midprice(high_expr, low_expr, length=senkou, talib=False)
+    use_talib = v_talib_route(
+        talib,
+        all(2 <= period <= 100_000 for period in (tenkan, kijun, senkou)),
+        f"periods from 2 to 100000, got tenkan={tenkan}, kijun={kijun}, senkou={senkou}",
+    )
+
+    def midline(length: int) -> pl.Expr:
+        """Return the midpoint of the rolling high and low."""
+        if not use_talib:
+            return midprice(high_expr, low_expr, length=length, talib=False)
+
+        def compute_midline_talib(struct: pl.Series) -> pl.Series:
+            from talib import MIDPRICE
+
+            frame = struct.struct.unnest()
+            return c_window_result(MIDPRICE, (frame["high"], frame["low"]), length)
+
+        return pl.struct(high=high_expr, low=low_expr).map_batches(compute_midline_talib, return_dtype=pl.Float64)
+
+    tenkan_sen = midline(tenkan)
+    kijun_sen = midline(kijun)
+    senkou_b = midline(senkou)
 
     # Span A = (tenkan + kijun) / 2
     span_a = 0.5 * (tenkan_sen + kijun_sen)

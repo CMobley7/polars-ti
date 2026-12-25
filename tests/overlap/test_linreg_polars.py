@@ -136,6 +136,21 @@ def test_ma_tsf_and_dataframe_linreg_routes(requested):
     np.testing.assert_allclose(values.to_numpy(), [np.nan, 14, 18])
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e100], ids=["usual scale", "extreme scale"])
+@pytest.mark.parametrize("missing", [None, np.nan, np.inf, -np.inf])
+def test_correlation_over_a_missing_price_is_missing(missing, scale):
+    """A window without all its prices has no correlation; a flat window has none to show."""
+    prices = [scale * value for value in (1, 2, 4, 3, 5, 6, 8, 7, 7, 7, 7)]
+    expected = pl.DataFrame({"close": prices}).select(ti.linreg("close", length=3, r=True)).to_series().to_numpy()
+    assert expected[-2:].tolist() == [0.0, 0.0]
+    prices[4] = missing
+    result = pl.DataFrame({"close": prices}).select(ti.linreg("close", length=3, r=True)).to_series().to_numpy()
+    affected = [0, 1, 4, 5, 6]
+    assert np.flatnonzero(np.isnan(result)).tolist() == affected
+    kept = np.setdiff1d(np.arange(len(prices)), affected)
+    np.testing.assert_allclose(result[kept], expected[kept], rtol=1e-12)
+
+
 @pytest.mark.parametrize("indicator", [ti.cti, ti.cfo, ti.fosc, ti.po], ids=["cti", "cfo", "fosc", "po"])
 def test_direct_linreg_dependents_reject_one_at_construction(indicator):
     """Single-bar periods reach LINREG in the direct regression callers."""

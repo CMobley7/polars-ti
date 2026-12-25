@@ -57,7 +57,8 @@ df.ti.study(study, talib=True, errors="warn", cores=0)
 
 - **`talib`** (default `False`): pass `talib=True` to use TA-Lib-backed paths
   where available; `talib=False` forces native Polars/Numba for every indicator
-  and its sub-indicators. See [TA-Lib & native paths](talib.md).
+  and its sub-indicators. With `talib=True`, seven indicators fail for a setting that
+  TA-Lib does not cover. See [TA-Lib & native paths](talib.md).
 - **`errors`** (default `"warn"`): how to handle an indicator that fails.
   - `"warn"` — collect failures and emit one summary `warning`, completing the
     rest of the study.

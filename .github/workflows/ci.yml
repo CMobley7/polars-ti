@@ -151,8 +151,8 @@ jobs:
               c_version = ctypes.CDLL(_ta_lib.__file__).TA_GetVersionString
               c_version.argtypes = []
               c_version.restype = ctypes.c_char_p
-              assert version("TA-Lib") == "0.8.3.post1" and talib.__version__ == "0.8.3"
-              assert c_version() == talib.__ta_version__ and talib.__ta_version__.split()[0] == b"0.8.3"
+              assert version("TA-Lib") == talib.__version__ == "0.8.4"
+              assert c_version() == talib.__ta_version__ and talib.__ta_version__.split()[0] == b"0.8.4"
               print("TA-Lib", version("TA-Lib"), talib.__version__, c_version(), _ta_lib.__file__)
           else:
               assert importlib.util.find_spec("talib") is None
