@@ -113,7 +113,6 @@ right-hand formula. Pass `mamode="ema"` to get the same formula on every system.
 
 | Indicator | Difference |
 | :--- | :--- |
-| `mama` | TA-Lib starts later. In the tests both lines agree within 1e-11 after 500 rows, on most data much earlier. FAMA is the slow one: at the slow limit of 0.05 its start fades by only 2.5% per row. **After flat stretches, or on prices that repeat often, they can differ widely:** equal prices have no phase, TA-Lib keeps a rounding residue there, and the residue chooses the speed of its average. The native route lets equal prices cancel exactly. |
 | `ssf` (native only) | It starts from the first two prices, TA-Lib's `SSF` from the first three. The difference is below 1e-9 of the price after 5 lengths and below 1e-14 after 12. |
 | `vidya`, `ott` | TA-Lib starts from the first price and prints from row `length`, the native route from a mean in row `length - 1`. The difference fades only while the price moves in one direction. On a series that keeps alternating it stays. |
 | `crsi` | None with `talib=True`. With `talib=False` both averages start as in the native `rsi`, from the first change instead of a mean. At the default lengths that has faded by the first value if the price moves, but it stays while the price stands still. |
@@ -160,12 +159,29 @@ every kind of data, apart from the accepted differences.
 | `cvi`, `er`, `imi`, `massi`, `vhf` | flat prices: TA-Lib gives a number, native NaN |
 | `ui` | a rolling peak of zero: TA-Lib gives 0, native NaN or infinity; Float32 prices: native computes in Float32 |
 | `er`, `qstick`, `dpo` | TA-Lib keeps running sums, so an extreme bar leaves an error in later rows |
+| `mama` | prices that stand still or repeat often: TA-Lib's rounding chooses the speed of the average, see below |
 | `median` | windows that hold a NaN input |
 | `mcgd`, `pvt`, `wad`, `nvi` | other first rows; TA-Lib NVI also has no length |
 | `rma`, `cksp` | other seed; with `presma=True` or `tvmode=True` other values after a gap |
 | `cg` | windows that add up to zero: TA-Lib gives a number, native NaN |
 | `ssf` | another start |
 | `fisher`, `kdj`, centered `dpo` | another formula or start |
+
+**`mama` accepts `talib=`, but always uses our own code for now.** TA-Lib's `MAMA`
+keeps a running total for its average of four candles. While the price stands still,
+the total keeps a rounding residue, and the angle of that residue chooses the speed of
+the average. On 48 made-up series of dollar prices with two decimals, TA-Lib's MAMA was
+off by more than a tenth of a typical move in up to 8% of the rows and its FAMA in up to
+25%. The largest error was almost two typical moves. `mama` uses TA-Lib again once a
+release corrects this. The test `test_control_talib_still_rounds_after_a_pause` fails then.
+
+- Where rounding doesn't decide, only the start differs, and that fades. On the random
+  series in the tests both agree within 1e-11 after 500 rows. A smooth wave takes longer.
+- `mama` prints from row 3, TA-Lib from row 32. Both averages start at 0 and climb
+  towards the price first. FAMA takes longest: at the slow limit of 0.05 its start fades
+  by only 2.5% per row. `prenan=32` hides the same rows as TA-Lib.
+- TA-Lib's own `MAMA` still runs inside its other functions, where it can't be replaced:
+  `mamode="mama"` in `bbands`, `ppo`, `apo`, `stoch` and `stochf`, and `matype=7` in `mavp`.
 
 ## CI coverage
 

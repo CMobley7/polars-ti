@@ -94,10 +94,10 @@ not drops; they are folded by an authoritative old↔new name map
 ## 4. Output differences (with reasons)
 
 Of the 387 shared columns (measured in TA-Lib mode vs the pandas golden):
-**314 match within tolerance** — 302 to floating-point noise
+**312 match within tolerance** — 300 to floating-point noise
 (`max_abs`/`max_rel` ≤ 1e-6) and 12 that agree post-warmup with only a warm-up
-null-mask difference. The remaining 73 are accounted for in the test-suite and,
-for the main cases, below: **15** pinned to TA-Lib and **21** corrected formulas
+null-mask difference. The remaining 75 are accounted for in the test-suite and,
+for the main cases, below: **15** pinned to TA-Lib and **23** corrected formulas
 (§4a), **32** intentional convention divergences (§4b), and **5** documented
 special cases — KAMA's TA-Lib path (§4c), the three `ott` columns and the
 `HT_direction` string column. Every shared column is enforced per-column by
@@ -127,10 +127,10 @@ Polars-TI used to copy them. It now follows the authors.
 | `cg` | the newest price has the largest weight | the newest price has weight 1, the oldest has weight `length`. Ehlers, "The CG Oscillator". |
 | `ssf`, also as `mamode="ssf"` | an angle in degrees goes into a cosine that expects radians | the angle is converted. [Ehlers, code listing 1](https://www.mesasoftware.com/papers/UltimateSmoother.pdf). `everget=True` was already right and is unchanged. |
 | `reflex`, `trendflex` | the same angle in the same filter, and `trendflex` adds up only the distances 1 to `length - 1` | the angle is converted, and `trendflex` counts to `length`. TA-Lib doesn't have these two. Ehlers' article (Stocks & Commodities, February 2020) could not be opened, the source is his code [as quoted in a forum](https://prorealcode.com/topic/reflex-indicator). His [listing of the same filter](https://www.mesasoftware.com/papers/UltimateSmoother.pdf) confirms the angle. |
-| `mama` with `talib=False` | period and phase in radians, a sum instead of a difference in the discriminator, period 0 where none can be calculated | degrees, the difference, and the previous period. [Ehlers, "MAMA"](https://www.mesasoftware.com/papers/MAMA.pdf). |
+| `mama` | without TA-Lib: period and phase in radians, a sum instead of a difference in the discriminator, period 0 where none can be calculated. With TA-Lib: its `MAMA`, which [rounding decides](talib.md#indicators-that-stay-native-although-ta-lib-has-a-similar-function) when the price stands still | on both routes our own code: degrees, the difference, and the previous period. [Ehlers, "MAMA"](https://www.mesasoftware.com/papers/MAMA.pdf). |
 
 `cg` equals TA-Lib's `CG` on positive prices, and `crsi` with `talib=True` equals
-`CRSI`. The native `crsi`, `ssf` and `mama` start differently from TA-Lib, see
+`CRSI`. The native `crsi` and `ssf` start differently from TA-Lib, see
 [the start of these indicators](talib.md#different-start-same-formula).
 
 `kvo`, `rvi` and `inertia` have two formulas now. By default they use the
@@ -213,7 +213,7 @@ keeping the default output **byte-identical** to TA-Lib:
   applies them: `mamode` (atr, natr, accbands, dx), `ddof` (stdev, variance,
   bbands), `drift` (cmo, dm, vidya, dx, rvi), `presma` (ema, t3, tema),
   `min_periods` (sma), the `fast_w`/`medium_w`/`slow_w` weights and `drift`
-  (uo), and `c` (accbands). For `mama`/`ht_trendline` the `prenan` leading-NaN
+  (uo), and `c` (accbands). For `ht_trendline` the `prenan` leading-NaN
   count is applied as a mask on both paths (routing to native would change the
   underlying algorithm, so it is not used).
 - **An explicit `mamode` of `kvo`, `rvi` and `inertia`** selects pandas-ta's

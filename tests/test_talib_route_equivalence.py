@@ -983,6 +983,9 @@ NATIVE_ONLY = {
     "fisher": NativeOnly(ti.fisher("high", "low")[0], "FISHER", ("high", "low"), (9,), "ordinary", 10),
     "imi flat": NativeOnly(ti.imi("open", "close"), "IMI", ("open", "close"), (14,), "always flat", 13),
     "kdj": NativeOnly(ti.kdj(*HLC)[0], "KDJ", HLC, (9, 3, 13, 3, 13), "ordinary", 20),
+    "mama after a pause": NativeOnly(
+        ti.mama("close"), "MAMA", ("close",), (0.5, 0.05), "flat then one tick", 131, 1e-15
+    ),
     "marketfi zero volume": NativeOnly(ti.marketfi(*HLV), "MARKETFI", HLV, (), "bars without volume", 0, 1e-18),
     "massi flat": NativeOnly(ti.massi("high", "low"), "MASSI", ("high", "low"), (9, 25), "always flat", 40),
     "mcgd warm-up": NativeOnly(ti.mcgd("close"), "MCGD", ("close",), (10,), "ordinary", 0, 1e-15),
@@ -1008,8 +1011,8 @@ NATIVE_ONLY = {
 }
 
 
-# cksp and ui use TA-Lib in one mode, so they accept the argument.
-WITHOUT_ROUTE = sorted({label.split()[0] for label in NATIVE_ONLY} - {"cksp", "ui"})
+# cksp and ui use TA-Lib in one mode, and mama is meant to use it again. So they accept the argument.
+WITHOUT_ROUTE = sorted({label.split()[0] for label in NATIVE_ONLY} - {"cksp", "mama", "ui"})
 
 
 @pytest.mark.parametrize("name", WITHOUT_ROUTE)

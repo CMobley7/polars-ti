@@ -1,10 +1,23 @@
 # -*- coding: utf-8 -*-
+import numpy as np
+import polars as pl
 from numba import njit
 from numpy import arctan, degrees, nan, zeros_like
 
+from polars_ti._typing import IntoExpr
+from polars_ti.utils._prefix import run_after_prefix
+from polars_ti.utils._price import equal_prices, legacy_float_array, price_tolerance
+from polars_ti.utils._validate import v_expr
+
 
 @njit(cache=True)
-def nb_mama(x, fastlimit, slowlimit, prenan):
+def nb_average_difference(left: float, right: float, tolerance: float) -> float:
+    """Subtract two averages. The result is exactly 0 where only rounding separates them."""
+    return 0.0 if equal_prices(left, right, tolerance) else left - right
+
+
+@njit(cache=True)
+def nb_mama(x, fastlimit, slowlimit, prenan, tolerance):
     """Calculate MAMA and FAMA as in Ehlers' listing, which measures angles in degrees."""
     a, b, m = 0.0962, 0.5769, x.size
     p_w, smp_w, smp_w_c = 0.2, 0.33, 0.67
@@ -26,11 +39,13 @@ def nb_mama(x, fastlimit, slowlimit, prenan):
     for i in range(3, m):
         adj_prev_period = 0.075 * period[i - 1] + 0.54
 
-        # Equal prices have to cancel exactly, so differences are taken first. A
+        # Equal averages have to cancel exactly, so differences are taken first. A
         # rounding residue would choose the phase, and with it the speed.
         # WMA(x,4) & Detrended WMA(x,4)
         wma4[i] = 0.4 * x[i] + 0.3 * x[i - 1] + 0.2 * x[i - 2] + 0.1 * x[i - 3]
-        dt[i] = adj_prev_period * (a * (wma4[i] - wma4[i - 6]) + b * (wma4[i - 2] - wma4[i - 4]))
+        outer = nb_average_difference(wma4[i], wma4[i - 6], tolerance)
+        inner = nb_average_difference(wma4[i - 2], wma4[i - 4], tolerance)
+        dt[i] = adj_prev_period * (a * outer + b * inner)
 
         # Quadrature(Detrender) and In Phase Component
         q1[i] = adj_prev_period * (a * (dt[i] - dt[i - 6]) + b * (dt[i - 2] - dt[i - 4]))
@@ -96,16 +111,6 @@ def nb_mama(x, fastlimit, slowlimit, prenan):
 # =============================================================================
 # Polars MAMA Implementation
 # =============================================================================
-import numpy as np
-import polars as pl
-
-from polars_ti._typing import IntoExpr
-from polars_ti.maps import Imports
-from polars_ti.utils._prefix import run_after_prefix
-from polars_ti.utils._price import legacy_float_array
-from polars_ti.utils._validate import v_expr
-
-
 def mama(
     close: IntoExpr,
     fastlimit: float = 0.5,
@@ -116,12 +121,23 @@ def mama(
 ) -> pl.Expr:
     """Polars: Ehler's MESA Adaptive Moving Average (MAMA)
 
+    Both averages start at 0, so the first rows climb towards the price. TA-Lib
+    prints from row 32 on, ``prenan=32`` does the same.
+
+    Always uses our own code. TA-Lib's MAMA keeps a running total for its average
+    of four candles. While the price stands still, the rounding residue of that
+    total chooses the phase, and with it the speed of the average. ``mama`` uses
+    TA-Lib again once a release corrects this.
+
+    Sources:
+        https://www.mesasoftware.com/papers/MAMA.pdf
+
     Args:
         close: Column name or pl.Expr for 'close' prices
         fastlimit: Fast limit. Default: 0.5
         slowlimit: Slow limit. Default: 0.05
         prenan: Prenans to apply. TV-LB 3, Ehler's 6, TALib 32. Default: 3
-        talib: If True and TA-Lib installed, use TA-Lib. Default: True
+        talib: Accepted, but without effect for now, see above. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -129,40 +145,16 @@ def mama(
     """
     close_expr = v_expr(close)
     _props = f"_{fastlimit}_{slowlimit}"
-    _fastlimit, _slowlimit, _prenan, _talib, _offset = (
-        fastlimit,
-        slowlimit,
-        prenan,
-        talib,
-        offset,
-    )
+    _fastlimit, _slowlimit, _prenan, _offset = fastlimit, slowlimit, prenan, offset
     mama_name, fama_name = f"MAMA{_props}", f"FAMA{_props}"
 
     def compute_mama(s: pl.Series) -> pl.Series:
         np_close = legacy_float_array(s)
 
-        if Imports["talib"] and _talib:
-            from talib import MAMA as talib_mama
-
-            def calculate(arrays):
-                mama_values, fama_values = talib_mama(arrays[0], _fastlimit, _slowlimit)
-                mama_values[:_prenan] = np.nan
-                fama_values[:_prenan] = np.nan
-                return mama_values, fama_values
-
-            mama_arr, fama_arr = run_after_prefix((np_close,), calculate, outputs=2)
-        else:
-            mama_arr, fama_arr = run_after_prefix(
-                (np_close,), lambda arrays: nb_mama(arrays[0], _fastlimit, _slowlimit, _prenan), outputs=2
-            )
-
-        # Honor prenan on both paths: it is a leading-NaN mask, so applying it to
-        # the TA-Lib output only ever adds NaNs (TA-Lib's own ~32-bar warmup is
-        # already NaN, so the default prenan=3 is a no-op). This never swaps a
-        # computed value the way a native-fallback would. Idempotent on the native
-        # path (nb_mama already masks [:prenan]).
-        mama_arr[:_prenan] = np.nan
-        fama_arr[:_prenan] = np.nan
+        tolerance = price_tolerance(s)
+        mama_arr, fama_arr = run_after_prefix(
+            (np_close,), lambda arrays: nb_mama(arrays[0], _fastlimit, _slowlimit, _prenan, tolerance), outputs=2
+        )
 
         if _offset != 0:
             mama_arr = np.roll(mama_arr, _offset)

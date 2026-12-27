@@ -46,14 +46,18 @@ for the full rules and examples.
 
 ## Equal prices
 
-`hilo` compares the close with an average, and `avsl` two averages with each other.
-In quiet markets both sides are often equal, and then rounding alone would decide.
+`hilo` compares the close with an average, `avsl` and `mama` compare averages with each
+other. In quiet markets both sides are often equal, and then rounding alone would decide.
 Two prices therefore count as equal when they differ by at most 1e-12 of the smaller
 one, or by at most the storage precision for Float32 columns.
 
 - `hilo`: a close equal to its average is neither above nor below it, so the previous
   side stays.
 - `avsl`: a volume-price difference of 0 counts as positive, as in its formula.
+- `mama`: two averages of four candles that are equal up to rounding differ by exactly 0,
+  so a price that stands still has no phase. A price can count for as little as a tenth of
+  such an average. In Float32, a move of one cent can therefore get lost from about $4,500
+  upwards, and from about $8,000 it often does. Use Float64 for such prices.
 
 Averages with a fixed window (`sma`, `wma`, `trima`, `linreg`, `midpoint`) are compared
 with the native calculation, also with `talib=True`. TA-Lib's running sums keep
@@ -238,7 +242,7 @@ returns half the scale. The calculation is the same on every installation.
 | `jma` | 1 | — | Jurik Moving Average (JMA) |
 | `kama` | 1 | ✓ | Kaufman's Adaptive Moving Average (KAMA) |
 | `linreg` | 1 | ✓ | Linear Regression Moving Average (LINREG) |
-| `mama` | 2 | ✓ | Ehler's MESA Adaptive Moving Average (MAMA) |
+| `mama` | 2 | — | Ehler's MESA Adaptive Moving Average (MAMA). Accepts `talib=` [without effect for now](talib.md#indicators-that-stay-native-although-ta-lib-has-a-similar-function). |
 | `mavp` | 1 | ✓ | Moving Average with Variable Period (MAVP) |
 | `mcgd` | 1 | — | McGinley Dynamic Indicator |
 | `medprice` | 1 | ✓ | Median Price (MEDPRICE) |

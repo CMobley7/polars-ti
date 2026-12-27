@@ -141,8 +141,7 @@ def test_vidya_talib_honors_drift(df):
     assert not np.allclose(base, shifted, equal_nan=True)
 
 
-@requires_talib
-def test_mama_talib_honors_prenan(df):
+def test_mama_honors_prenan(df):
     """prenan is a leading-NaN mask; a larger prenan blanks bars the default kept."""
     small = df.select(ti.mama("close", prenan=3).alias("s")).unnest("s")["MAMA_0.5_0.05"].to_numpy()
     large = df.select(ti.mama("close", prenan=40).alias("s")).unnest("s")["MAMA_0.5_0.05"].to_numpy()
@@ -164,14 +163,10 @@ def test_cmo_default_matches_talib_golden(df):
 
 
 @requires_talib
-@pytest.mark.parametrize("prenan", [3, 63])
-def test_mama_ht_default_prenan_no_op(df, prenan):
+def test_ht_default_prenan_no_op(df):
     """At default prenan (<= TA-Lib's own warmup) the mask adds no NaNs vs raw talib."""
     import talib
 
     close = df.get_column("close").to_numpy().astype(np.float64)
-    mama_default = df.select(ti.mama("close").alias("s")).unnest("s")["MAMA_0.5_0.05"].to_numpy()
-    raw_mama, _ = talib.MAMA(close, 0.5, 0.05)
-    assert np.allclose(mama_default, raw_mama, equal_nan=True, atol=1e-9)
     ht_default = _col(df, ti.ht_trendline("close"))
     assert np.allclose(ht_default, talib.HT_TRENDLINE(close), equal_nan=True, atol=1e-9)
