@@ -5,6 +5,7 @@ import numpy as np
 import polars as pl
 import pytest
 from polars_ti.momentum.crsi import crsi
+from polars_ti.momentum.rsi import rsi
 
 
 class TestPlCrsi:
@@ -66,3 +67,61 @@ class TestPlCrsi:
 
         assert np.array_equal(c_def, c_hundred, equal_nan=True)
         assert np.nanmax(np.abs(c_fifty - c_def)) > 0.0
+
+
+# The example printed on p. 7 of the Connors guidebook: closes and streak durations.
+# The first day has no streak.
+CLOSES = [20.00, 20.50, 20.75, 19.75, 19.50, 19.35, 19.35, 19.40]
+STREAKS = [None, 1, 2, -1, -2, -3, 0, 1]
+
+
+def _reference(closes: list[float | None], streaks: list[int | None], rank: int, talib: bool) -> np.ndarray:
+    """Average both RSIs and the share of earlier returns below the newest one."""
+    returns = [None] + [
+        None if old is None or new is None else (new - old) / old for old, new in zip(closes, closes[1:], strict=False)
+    ]
+    shares = [np.nan] * len(closes)
+    for row in range(rank + 1, len(closes)):
+        if returns[row] is not None:
+            window = [value for value in returns[row - rank : row] if value is not None]
+            shares[row] = 100 * sum(value < returns[row] for value in window) / rank
+    frame = pl.DataFrame({"close": closes, "streak": pl.Series(streaks, dtype=pl.Float64)})
+    parts = frame.select(rsi("close", 2, talib=talib).alias("price"), rsi("streak", 3, talib=talib).alias("streak"))
+    return (parts["price"].to_numpy() + parts["streak"].to_numpy() + shares) / 3
+
+
+@pytest.mark.parametrize("talib", [False, True])
+@pytest.mark.parametrize("whole", [False, True], ids=["float", "whole"])
+def test_the_streak_counts_the_days_of_a_run(whole: bool, talib: bool) -> None:
+    closes = [*CLOSES, 19.5, 19.7, 19.9, 19.2, 19.1, 19.6]
+    streaks = [*STREAKS, 2, 3, 4, -1, -2, 1]
+    frame = pl.DataFrame({"close": closes})
+    if whole:
+        frame = frame.select((pl.col("close") * 100).round().cast(pl.Int64))
+    actual = frame.select(crsi("close", 2, 3, 4, talib=talib)).to_series().to_numpy()
+    expected = _reference(closes, streaks, 4, talib)
+    assert np.isfinite(expected).sum() == 9
+    np.testing.assert_allclose(actual, expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["float", "whole"])
+def test_a_missing_price_resets_the_streak(whole: bool) -> None:
+    closes = [*CLOSES, None, 19.5, 19.7, 19.9]
+    streaks = [*STREAKS, 0, 0, 1, 2]
+    frame = pl.DataFrame({"close": closes})
+    if whole:
+        frame = frame.select((pl.col("close") * 100).round().cast(pl.Int64))
+    actual = frame.select(crsi("close", 2, 3, 4, talib=False)).to_series().fill_null(np.nan).to_numpy()
+    expected = _reference(closes, streaks, 4, False)
+    assert np.isfinite(expected[-2:]).all()
+    np.testing.assert_allclose(actual, expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("talib", [False, True])
+@pytest.mark.parametrize("missing", [0, 5])
+def test_the_rank_waits_for_a_full_window_of_returns(missing: int, talib: bool) -> None:
+    """The first price has no return, so 100 returns need 101 earlier rows."""
+    prices = 100 + np.random.default_rng(4).normal(size=130).cumsum()
+    frame = pl.DataFrame({"close": [None] * missing + prices.tolist()})
+    result = frame.select(crsi("close", talib=talib)).to_series()
+    assert result.is_finite().fill_null(False).arg_true().to_list() == list(range(missing + 101, missing + 130))

@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._integer_momentum import integral_source
+from polars_ti.utils._prefix import first_finite_index
 from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_ranks
 from polars_ti.utils._validate import v_expr
@@ -18,17 +19,18 @@ from polars_ti.utils._validate import v_expr
 
 @njit(cache=True)
 def nb_consecutive_streak(close: np.ndarray) -> np.ndarray:
-    """Numba: Calculate streak of consecutive price increases/decreases."""
+    """Numba: Count the days of the current run of rising (positive) or falling (negative) closes.
+
+    An unchanged or unavailable price ends the run and resets the count to 0.
+    """
     n = len(close)
     result = np.zeros(n, dtype=np.float64)
     for i in range(1, n):
         diff = close[i] - close[i - 1]
         if diff > 0:
-            result[i] = 1.0
+            result[i] = max(result[i - 1], 0.0) + 1.0
         elif diff < 0:
-            result[i] = -1.0
-        else:
-            result[i] = 0.0
+            result[i] = min(result[i - 1], 0.0) - 1.0
     return result
 
 
@@ -50,13 +52,17 @@ def nb_percent_rank(close: np.ndarray, lookback: int) -> np.ndarray:
 def _rank_returns(returns: NDArray[np.float64], lookback: int) -> NDArray[np.float64]:
     n = len(returns)
     result = np.full(n, np.nan)
+    # The first price has no return, so the first window starts one row later.
+    first = 0
+    while first < n and np.isnan(returns[first]):
+        first += 1
 
     # Preserve the fixed lookback denominator: missing historical returns add
     # no comparisons but still occupy a window position in both implementations.
     # LLVM vectorizes the bounded scan; measured tree overhead dominates below
     # this crossover. Larger windows use logarithmic order statistics.
     if lookback <= 1024:
-        for i in range(lookback, n):
+        for i in range(first + lookback, n):
             if np.isnan(returns[i]):
                 continue
             count_less = 0
@@ -66,18 +72,20 @@ def _rank_returns(returns: NDArray[np.float64], lookback: int) -> NDArray[np.flo
             result[i] = (count_less / lookback) * 100.0
         return result
     less, _ = rolling_ranks(returns, returns, lookback)
-    for i in range(lookback, n):
+    for i in range(first + lookback, n):
         if not np.isnan(returns[i]):
             result[i] = (less[i] / lookback) * 100.0
     return result
 
 
-def _integer_streak(prices: list[int | None]) -> pl.Series:
-    changes = [0.0] * len(prices)
+def _integer_streak(prices: list[int | None]) -> NDArray[np.float64]:
+    streaks = [0.0] * len(prices)
     for row, (previous, current) in enumerate(zip(prices, prices[1:], strict=False), start=1):
-        if current is not None and previous is not None:
-            changes[row] = float((current > previous) - (current < previous))
-    return pl.Series(changes, dtype=pl.Float64)
+        if current is None or previous is None or current == previous:
+            continue
+        run = streaks[row - 1]
+        streaks[row] = max(run, 0.0) + 1.0 if current > previous else min(run, 0.0) - 1.0
+    return np.array(streaks, dtype=np.float64)
 
 
 def _integer_return_codes(prices: list[int | None]) -> NDArray[np.float64]:
@@ -114,6 +122,14 @@ def crsi(
     overbought/oversold conditions.
     Formula: CRSI = (RSI(close) + RSI(streak) + PercentRank) / 3
 
+    The streak counts the days of the current run: 1, 2, 3 for rising closes,
+    -1, -2, -3 for falling ones and 0 for an unchanged close. PercentRank is the
+    share of the previous ``length_rank`` one-day returns below the newest one,
+    so the first value needs ``length_rank + 1`` earlier closes.
+
+    Sources:
+        https://www.qmatix.com/ConnorsRSI-Pullbacks-Guidebook.pdf (pp. 7-9)
+
     Args:
         close: Column name or pl.Expr for 'close' prices
         length_rsi: RSI period. Default: 3
@@ -131,12 +147,13 @@ def crsi(
     close_expr = v_expr(close)
     _length_rank = length_rank
 
-    # Compute streak as expression: sign of price diff
+    # Compute the length of the current run as expression
     def compute_streak(s: pl.Series) -> pl.Series:
-        if integral_source(s):
-            return _integer_streak(s.to_list())
         arr = legacy_float_array(s)
-        return pl.Series(nb_consecutive_streak(arr))
+        streak = _integer_streak(s.to_list()) if integral_source(s) else nb_consecutive_streak(arr)
+        # The first price has no streak. A zero there would enter the start of the streak average.
+        streak[: first_finite_index((arr,)) + 1] = np.nan
+        return pl.Series(streak)
 
     streak_expr = close_expr.map_batches(compute_streak, return_dtype=pl.Float64)
 

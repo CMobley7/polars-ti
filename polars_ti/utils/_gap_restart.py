@@ -7,7 +7,7 @@ from typing import Literal
 import numpy as np
 import polars as pl
 
-from polars_ti.utils._prefix import FloatArray
+from polars_ti.utils._prefix import ArrayKernel, FloatArray
 from polars_ti.utils._price import legacy_float_array
 
 GapPolicy = Literal["legacy", "restart"]
@@ -40,18 +40,30 @@ def restart_length_token(length: int) -> str:
         raise ValueError("length exceeds the decimal conversion limit for restart output names") from error
 
 
-def run_finite_spans(values: FloatArray, minimum: int, compute: Callable[[FloatArray], FloatArray]) -> FloatArray:
-    """Evaluate complete finite spans and return the same number of rows."""
-    result = np.full(len(values), np.nan, dtype=np.float64)
+def run_complete_spans(
+    arrays: tuple[FloatArray, ...], minimum: int, compute: ArrayKernel, outputs: int = 1
+) -> tuple[FloatArray, ...]:
+    """Evaluate each stretch of rows on which every input is finite and restore the row count.
+
+    Rows outside those stretches, and stretches of fewer than minimum rows, are NaN.
+    """
+    size = len(arrays[0])
+    results = tuple(np.full(size, np.nan, dtype=np.float64) for _ in range(outputs))
     # Padding with false captures leading and trailing finite spans in the
     # same boundary scan and leaves missing rows in their original positions.
-    finite = np.zeros(len(values) + 2, dtype=np.bool_)
-    np.isfinite(values, out=finite[1:-1])
+    finite = np.zeros(size + 2, dtype=np.bool_)
+    finite[1:-1] = np.logical_and.reduce([np.isfinite(array) for array in arrays])
     boundaries = np.flatnonzero(finite[1:] != finite[:-1])
     for start, stop in boundaries.reshape(-1, 2):
         if int(stop - start) >= minimum:
-            result[start:stop] = compute(values[start:stop])
-    return result
+            for result, values in zip(results, compute(tuple(array[start:stop] for array in arrays)), strict=True):
+                result[start:stop] = values
+    return results
+
+
+def run_finite_spans(values: FloatArray, minimum: int, compute: Callable[[FloatArray], FloatArray]) -> FloatArray:
+    """Evaluate complete finite spans and return the same number of rows."""
+    return run_complete_spans((values,), minimum, lambda arrays: (compute(arrays[0]),))[0]
 
 
 def c_span_result(compute: Callable[..., FloatArray], source: pl.Series, length: int) -> pl.Series:

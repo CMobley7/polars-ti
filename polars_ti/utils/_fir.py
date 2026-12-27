@@ -7,6 +7,25 @@ from scipy.signal import fftconvolve
 from polars_ti.utils._price import legacy_float_array, null_incomplete_windows
 from polars_ti.utils._rolling import FloatArray, rolling_extreme, rolling_sum
 
+# With 16 bytes per product a block takes 4 MB, for any window.
+_BLOCK_PRODUCTS = 1 << 18
+
+
+def _direct_sums(values: FloatArray, weights: FloatArray) -> FloatArray:
+    """Return the weighted sum of every complete window, one row per window.
+
+    The products of many windows are added up at once. Each row keeps its own
+    products and their order, so its bits equal those of a sum of its own.
+    """
+    windows = np.lib.stride_tricks.sliding_window_view(values, len(weights))
+    extended_weights = weights.astype(np.longdouble)
+    rows = max(1, _BLOCK_PRODUCTS // len(weights))
+    sums = np.empty(len(windows))
+    for start in range(0, len(windows), rows):
+        products = windows[start : start + rows].astype(np.longdouble) * extended_weights
+        sums[start : start + rows] = np.sum(products, axis=1)
+    return sums
+
 
 def rolling_fir(values: FloatArray, weights: FloatArray) -> FloatArray:
     """Apply oldest-first weights with prefix-stable extended-precision convolution.
@@ -22,16 +41,15 @@ def rolling_fir(values: FloatArray, weights: FloatArray) -> FloatArray:
     result = np.full(len(values), np.nan)
     if len(values) < window:
         return result
+    extended_epsilon = np.finfo(np.longdouble).eps
+    use_direct = window <= 32 or extended_epsilon >= np.finfo(np.float64).eps
+    if use_direct:
+        result[window - 1 :] = _direct_sums(values, weights)
+        return result
     extended_weights = weights.astype(np.longdouble)
     finite = np.isfinite(values)
     clean = np.where(finite, values, 0.0).astype(np.longdouble)
     invalid = rolling_sum((~finite).astype(np.float64), window)
-    extended_epsilon = np.finfo(np.longdouble).eps
-    use_direct = window <= 32 or extended_epsilon >= np.finfo(np.float64).eps
-    if use_direct:
-        for i in range(window - 1, len(values)):
-            result[i] = np.sum(values[i - window + 1 : i + 1].astype(np.longdouble) * extended_weights)
-        return result
     local_scale = rolling_extreme(np.abs(values), window, True)[0]
     weight_norm = float(np.sum(np.abs(extended_weights)))
     rounding_budget = 4 * np.finfo(np.float64).eps * local_scale * weight_norm

@@ -399,26 +399,28 @@ def test_integer_tsi_c_first_ema_honors_unstable_publish_boundary() -> None:
 @pytest.mark.parametrize(
     "values,dtype,last",
     [
-        (_translated([0, 1, 3]), pl.UInt64, 250 / 3),
-        ([2**58, 2**59, 2**60 + 1], pl.Int64, 250 / 3),
-        ([2**58, 2**59, 2**60], pl.Int64, 200 / 3),
-        ([-(2**58), -(2**59), -(2**60 + 1)], pl.Int64, 50 / 3),
+        ([_A // 2, *_translated([0, 1, 3])], pl.UInt64, 250 / 3),
+        ([2**56, 2**58, 2**59, 2**60 + 1], pl.Int64, 250 / 3),
+        ([2**56, 2**58, 2**59, 2**60], pl.Int64, 200 / 3),
+        ([-(2**56), -(2**58), -(2**59), -(2**60 + 1)], pl.Int64, 50 / 3),
     ],
 )
 def test_crsi_ranks_true_fractional_returns_with_ties_and_signed_denominators(
     values: list[int | None], dtype: pl.DataType, last: float, requested: bool
 ) -> None:
-    _check(_prices(values, dtype), ti.crsi("close", 2, 2, 2, talib=requested), {"CRSI_2_2_2": [_NAN, _NAN, last]})
+    # The first return is the largest, so only the second one can rank below the last.
+    _check(_prices(values, dtype), ti.crsi("close", 2, 2, 2, talib=requested), {"CRSI_2_2_2": [_NAN] * 3 + [last]})
 
 
 @pytest.mark.parametrize("rank", [1024, 1025])
 def test_crsi_exact_rank_across_scan_and_order_statistic_crossover(rank: int) -> None:
-    # The strictly increasing rational returns are independently ordered by
-    # integer cross-products. Row zero consumes one of the first positions.
-    values = [_A + (index + 1) ** 2 for index in range(rank + 5)]
+    # The rational returns are independently ordered by integer cross-products.
+    # They increase strictly after the first one, which is the largest and
+    # occupies one position of the first window.
+    values = [_A // 2] + [_A + (index + 1) ** 2 for index in range(rank + 5)]
     returns = [None] + [(current - previous, previous) for previous, current in zip(values, values[1:], strict=False)]
-    expected = [_NAN] * rank
-    for index in range(rank, len(values)):
+    expected = [_NAN] * (rank + 1)
+    for index in range(rank + 1, len(values)):
         numerator, denominator = returns[index]
         less = sum(
             a * denominator < numerator * b
@@ -432,7 +434,7 @@ def test_crsi_exact_rank_across_scan_and_order_statistic_crossover(rank: int) ->
 
 def test_crsi_keeps_historical_missing_rank_positions() -> None:
     values = [2, 3, None, 5, 10]
-    streak_rsi = _native_rma_rsi([0, 1, 0, 0, 1], 2)[-1]
+    streak_rsi = _native_rma_rsi([1, 0, 0, 1], 2)[-1]
     _check(
         _prices(_translated(values), pl.UInt64),
         ti.crsi("close", 2, 2, 3, talib=False),
@@ -446,9 +448,9 @@ def test_crsi_prechecks_previous_zero_even_before_unavailable_returns(rank: int,
     with pytest.raises(ZeroDivisionError, match="division by zero"):
         _prices([12, 0, following], pl.Int64).select(ti.crsi("close", 2, 2, rank, talib=False))
     _check(
-        _prices([12, 1, 0], pl.Int64),
+        _prices([13, 12, 1, 0], pl.Int64),
         ti.crsi("close", 2, 2, rank, talib=False),
-        {f"CRSI_2_2_{rank}": [_NAN, _NAN, 0.0 if rank == 2 else _NAN]},
+        {f"CRSI_2_2_{rank}": [_NAN, _NAN, _NAN, 0.0 if rank == 2 else _NAN]},
     )
 
 

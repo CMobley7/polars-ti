@@ -100,10 +100,11 @@ def test_efi_native_matches_talib(spy):
 
 
 def test_kvo_native_matches_talib(spy):
+    """An explicit average keeps our formula, with TA-Lib's parts for talib=True."""
     from polars_ti.volume.kvo import kvo
 
-    native = _select(spy, kvo("high", "low", "close", "volume", talib=False))
-    talib_mode = _select(spy, kvo("high", "low", "close", "volume", talib=True))
+    native = _select(spy, kvo("high", "low", "close", "volume", mamode="ema", talib=False))
+    talib_mode = _select(spy, kvo("high", "low", "close", "volume", mamode="ema", talib=True))
     for col in ("KVO_34_55_13", "KVOs_34_55_13"):
         assert _max_abs(native[col].to_numpy(), talib_mode[col].to_numpy()) < TOL, col
 

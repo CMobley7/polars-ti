@@ -118,8 +118,8 @@ def test_native_variant_schema_and_independent_center_warmup(dtype: pl.DataType,
     reference = frame.cast(pl.Float64).select(expr).to_series()
     assert result.equals(reference)
     if count == 2:
-        assert [_mask(leaf) for leaf in _values(result)] == ["NN", "VV", "NN", "NN", "NN"]
-        assert result.struct[1].to_list() == [1.0, 1.5]
+        # Two prices are too few for the mean that starts an average of length 3.
+        assert [_mask(leaf) for leaf in _values(result)] == ["NN", "xx", "NN", "NN", "NN"]
 
 
 @pytest.mark.parametrize("ddof", [3, 255])

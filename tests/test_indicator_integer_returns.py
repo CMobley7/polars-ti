@@ -561,9 +561,10 @@ def test_crsi_resolves_the_signed_integer_audit_residual() -> None:
     expr = ti.crsi("close", length_rsi=2, length_streak=2, length_rank=2, talib=False)
     actual = frame.select(expr).to_series()
     promoted = frame.cast(pl.Float64).select(expr).to_series()
-    # Close and streak scores are 800/2051 and 32. No historical return
-    # in the window is below the current -255/127 return.
-    expected = float((Fraction(800, 2051) + 32) / 3)
+    # Close and streak scores are 800/2051 and 40 for the streaks
+    # -1, -2, 1, -1. No historical return in the window is below the
+    # current -255/127 return.
+    expected = float((Fraction(800, 2051) + 40) / 3)
     assert actual[4] == pytest.approx(expected, rel=3e-15)
     assert promoted[4] == pytest.approx(expected, rel=3e-15)
 

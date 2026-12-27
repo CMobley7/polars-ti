@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from _upstream_oracles import msw_reference, stochastic_cycle
+from _upstream_oracles import flex_reference, msw_reference, stochastic_cycle
 
 from scripts.rolling_kernel_audit.cases import CASES
 
@@ -25,11 +25,20 @@ def test_preserved_reference(case, window, input_class):
         expected = stochastic_cycle(*args)
     elif case.name == "cycles.msw.nb_msw":
         expected = msw_reference(*args)
+    elif case.name.startswith(("trend.trendflex", "cycles.reflex")):
+        expected = flex_reference(*args, reflex=case.module == "cycles.reflex")
     else:
         expected = case.kernel(baseline=True)(*args)
     if case.name.startswith("overlap.linreg.nb_linreg"):
         # The baseline printed a correlation of 0 for windows with a missing price.
         missing = np.convolve(np.isnan(values), np.ones(window))[: len(values)] > 0
         expected[missing] = np.nan
+    elif case.name == "momentum.cg.nb_cg":
+        # The baseline gave the newest price the largest weight instead of the smallest.
+        expected = -(window + 1) - expected
+    elif case.name == "momentum.crsi.nb_percent_rank":
+        # The baseline ranked the first row against a window with one real return too few.
+        first_return = np.flatnonzero(np.isfinite(values))[0] + 1
+        expected[: first_return + window] = np.nan
     actual = case.kernel()(*args)
     np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=2e-11, equal_nan=True)

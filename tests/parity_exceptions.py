@@ -115,11 +115,12 @@ _INTENTIONAL = {
     "VHM_610": "OLD pstdev(volume, slength) misuses mean-arg as window (constant denom); NEW rolling stdev is canonical",
     # classic 1474768: VIDYA now seeds the recurrence with the SMA of the first
     # `length` closes (vidya[length-1] = mean(close[:length])) instead of 0; the
-    # zero-seed produced a long, materially-wrong transient. There is no TA-Lib
-    # VIDYA, so it is graded against the classic fork's vidya output (native CMO)
-    # by tests/overlap/test_vidya_polars.py (max_abs ~5.7e-14), not the OLD
-    # goldens (which baked in the zero-seed bug). NEW diverges in BOTH modes.
-    "VIDYA_14": "classic 1474768: SMA-seed recurrence; no TA-Lib equiv; pinned vs classic fork (native), not OLD golden",
+    # zero-seed produced a long, materially-wrong transient. The native output is
+    # graded against the classic fork's vidya (native CMO) by
+    # tests/overlap/test_vidya_polars.py (max_abs ~5.7e-14), the TA-Lib mode
+    # against TA-Lib's own VIDYA by test_vidya_and_ott_use_the_average_of_talib.
+    # The OLD goldens baked in the zero-seed bug, so NEW diverges in BOTH modes.
+    "VIDYA_14": "native: SMA-seed recurrence of the classic fork; TA-Lib mode: talib.VIDYA; not OLD golden",
     # SAR alone omits metadata and cannot represent close-seeded stops. Compare
     # compatible stops to C and verify AF/reversals against independent examples.
     "PSARl_0.02_0.2": "corrected SAR seed and touch reversal — test_psar_seed_touch_and_metadata",
@@ -138,8 +139,6 @@ _INTENTIONAL = {
     "TMO_14_5_3": "native EMA seed now matches TA-Lib (was 1-bar-early); no TA-Lib equiv; pinned native==talib",
     "TMOs_14_5_3": "native EMA seed now matches TA-Lib (was 1-bar-early); no TA-Lib equiv; pinned native==talib",
     "EFI_13": "native EMA seed now matches TA-Lib (was 1-bar-early); no TA-Lib equiv; pinned native==talib",
-    "KVO_34_55_13": "native EMA seed now matches TA-Lib (was 1-bar-early); no TA-Lib equiv; pinned native==talib",
-    "KVOs_34_55_13": "native EMA seed now matches TA-Lib (was 1-bar-early); no TA-Lib equiv; pinned native==talib",
 }
 
 # --- WS2-WS4 FIXED: now match the OLD golden within float tol -----------------
@@ -180,8 +179,9 @@ _FIXED_GROUPS = {
     # WS4 — restored the [-1, 1] input remap (raw prices saturated exp() to ≈1)
     # and the missing INVFISHERs signal column.
     "invfisher": ["INVFISHER_1.0", "INVFISHERs_1.0"],
-    # WS2 — accessor passed close into the `length` arg; fixed dispatch. Also
-    # made rvi honour talib (TA-Lib STDDEV/EMA) so both modes match OLD.
+    # WS2 — accessor passed close into the `length` arg; fixed dispatch. The
+    # values are graded as a corrected definition below since TA-Lib's RVI is
+    # the default.
     "rvi": ["RVI_14"],
     "inertia": ["INERTIA_20_14"],  # depends on rvi; fixed once rvi was fixed
     "vfi": ["VFI_130"],  # accessor passed high/low into close/volume/length args
@@ -264,20 +264,30 @@ _FIXED_GROUPS = {
     ],
 }
 
-# The November 2026 fixes supersede these exact historical columns. Dedicated
-# independent regressions are mandatory for every entry (see the test named).
+# The November and December 2026 fixes supersede these exact historical columns.
+# Dedicated independent regressions are mandatory for every entry (see the test
+# named).
 _CORRECTED_DEFINITION = {
+    "CG_10": "newest price weighs 1 (Ehlers, The CG Oscillator) — test_cg_equals_the_published_sum",
+    "CRSI_3_2_100": "streak counts the days of the run (Connors guidebook pp. 7-9) — test_the_streak_counts_the_days_of_a_run",
     "EBSW_40_10": "source recurrence and warmup — test_ebsw_source_recurrence",
+    "INERTIA_20_14": "line fit of the RVI below — test_inertia_fits_its_line_to_the_volatility_index_of_talib",
     "KST_10_15_20_30_10_10_10_15": "weighted percentage ROC without a second x100 — test_kst_weighted_percentage_roc",
     "KSTs_9": "signal of corrected KST — test_kst_weighted_percentage_roc",
+    "KVO_34_55_13": "Klinger's formula (TASC 12/1997) by default — test_klinger_oscillator_is_the_one_of_talib",
+    "KVOs_34_55_13": "Klinger's formula (TASC 12/1997) by default — test_klinger_oscillator_is_the_one_of_talib",
     "NVI_1": "compound fractional return on declining volume — test_nvi_compounds",
     "PVT": "fractional returns with local undefined seed — test_pvt_fractional_returns",
+    "REFLEX_20_20_0.04": "filter angle in degrees (Ehlers) — test_the_smoothing_angle_is_converted_from_degrees",
+    "RVI_14": "Dorsey's formula (TASC 6/1993) by default — test_relative_volatility_is_the_one_of_talib",
+    "SSF_20": "filter angle in degrees (Ehlers, UltimateSmoother) — test_the_filter_angle_is_converted_from_degrees",
     "STC_10_12_26_0.5": "nested complete stochastic windows — test_stc_complete_nested_windows_and_translation",
     "STCstoch_10_12_26_0.5": "first complete stochastic window — test_stc_complete_nested_windows_and_translation",
     "SUPERT_7_3.0": "independent resets of both bands — test_supertrend_both_band_ratchets",
     "SUPERTd_7_3.0": "band-dependent direction, ATR warmup — test_supertrend_same_atr_and_band_order_as_c",
     "SUPERTl_7_3.0": "long stop from corrected final band — test_supertrend_both_band_ratchets",
     "SUPERTs_7_3.0": "short stop from corrected final band — test_supertrend_both_band_ratchets",
+    "TRENDFLEX_20_20_0.04": "filter angle in degrees, distances up to length (Ehlers) — test_the_smoothing_angle_is_converted_from_degrees",
     "VFI_130": "HLC3 signed capped volume and lagged denominator — test_vfi_signed_capped_volume",
 }
 

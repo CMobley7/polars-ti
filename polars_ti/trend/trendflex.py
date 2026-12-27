@@ -1,3 +1,5 @@
+import math
+
 from numba import njit
 
 # -*- coding: utf-8 -*-
@@ -10,7 +12,8 @@ from polars_ti.utils._rolling import rolling_difference
 def nb_trendflex(x, n, k, alpha, pi, sqrt2):
     m, ratio = x.size, 2 * sqrt2 / k
     a = exp(-pi * ratio)
-    b = 2 * a * cos(180 * ratio)
+    # Ehlers' listing gives the angle as 180 degrees * ratio.
+    b = 2 * a * cos(math.pi * ratio)
     c = a * a - b + 1
 
     _f = zeros_like(x, dtype=x.dtype)
@@ -22,7 +25,8 @@ def nb_trendflex(x, n, k, alpha, pi, sqrt2):
 
     differences = rolling_difference(_f, n)
     for i in range(n, m):
-        _sum = differences[i] / n
+        # The rolling sum covers the distances 1 to n - 1, Ehlers counts to n.
+        _sum = (differences[i] + (_f[i] - _f[i - n])) / n
 
         _ms[i] = alpha * _sum * _sum + (1 - alpha) * _ms[i - 1]
         if _ms[i] != 0.0:
@@ -56,12 +60,17 @@ def trendflex(
 
     Lag-reduced trend oscillator by John F. Ehlers.
 
+    Sources:
+        John F. Ehlers, "Reflex: A New Zero-Lag Indicator", Technical Analysis of
+        Stocks & Commodities 38:2 (February 2020), code as quoted at
+        https://prorealcode.com/topic/reflex-indicator
+
     Args:
         close: Column name or pl.Expr for input values
         length: Period. Default: 20
         smooth: SuperSmoother period. Default: 20
         alpha: Difference sums weight. Default: 0.04
-        pi: Pi value. Default: 3.14159
+        pi: Pi value in the exponential of the smoother. Default: 3.14159
         sqrt2: Sqrt(2) value. Default: 1.414
         offset: Shift result. Default: 0
 

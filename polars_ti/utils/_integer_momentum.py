@@ -70,9 +70,10 @@ def _seeded_ema(values: list[int | None], length: int, use_talib: bool) -> pl.Se
     seed = values[start : seed_end + 1] if has_seed else []
 
     if not use_talib:
-        if has_seed:
-            real[:seed_end] = nan
-            real[seed_end] = nan if None in seed else sum(value for value in seed if value is not None) / length
+        if not has_seed:
+            return pl.Series(np.full(len(values), nan, dtype=np.float64))
+        real[:seed_end] = nan
+        real[seed_end] = nan if None in seed else sum(value for value in seed if value is not None) / length
         return pl.Series(_ema_numba(real, length, False, False))
 
     from talib import EMA

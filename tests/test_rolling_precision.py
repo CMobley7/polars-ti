@@ -71,15 +71,16 @@ def test_descending_wma_preserves_cancellation_residual():
     assert nb_wma(values, 2, False, True)[-1] == expected
 
 
+@pytest.mark.parametrize("base", [64.0, 100.0])
 @pytest.mark.parametrize("module,function", [("trend.trendflex", "nb_trendflex"), ("cycles.reflex", "np_reflex")])
-def test_nearly_flat_normalized_filters(module, function):
+def test_nearly_flat_normalized_filters(module, function, base):
     from importlib import import_module
 
-    from scripts.rolling_kernel_audit.reference import original
+    from _upstream_oracles import flex_reference
 
-    values = 100 + np.random.default_rng(71).normal(scale=1e-12, size=3000)
+    values = base + np.random.default_rng(71).normal(scale=1e-12, size=3000)
     args = (values, 40, 20, 0.04, np.pi, np.sqrt(2))
-    expected = getattr(original(module), function)(*args)
+    expected = flex_reference(*args, reflex=module == "cycles.reflex")
     actual = getattr(import_module("polars_ti." + module), function)(*args)
     np.testing.assert_allclose(actual, expected, rtol=2e-12, atol=2e-12)
 
@@ -121,7 +122,7 @@ def test_linear_weights_recover_after_finite_outlier(outlier):
     actual = nb_cg(values, 5)
     for i in range(outlier + 5, len(values)):
         segment = values[i - 4 : i + 1]
-        expected = -math.fsum(segment * np.arange(1.0, 6.0)) / math.fsum(segment)
+        expected = -math.fsum(segment * np.arange(5.0, 0.0, -1.0)) / math.fsum(segment)
         np.testing.assert_allclose(actual[i], expected, rtol=2e-15)
 
 
@@ -173,7 +174,7 @@ def test_linear_weights_rebuild_when_outlier_error_dominates_cancellation():
     from polars_ti.overlap.wma import nb_wma
 
     values = np.array([1.0, 2.0, 3.0, 100000.1, 1.0, -2.0, 1.0, 0.0, 1e-8])
-    assert nb_cg(values, 5)[-1] == -5.0
+    assert nb_cg(values, 5)[-1] == -1.0
     expected = math.fsum(values[-5:] * np.arange(1.0, 6.0)) / 15
     np.testing.assert_allclose(nb_wma(values, 5, True, True)[-1], expected, rtol=2e-15, atol=0)
 

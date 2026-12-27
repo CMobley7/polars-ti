@@ -87,7 +87,8 @@ def test_approved_adjusted_ema_values_and_short_recursive_compatibility(presma: 
     recursive = frame.head(2).select(ti.ema("close", length=3, presma=presma, talib=False)).to_series()
     assert recursive.name == "EMA_3"
     assert recursive.dtype == pl.Float64
-    assert recursive.to_list() == [1.0, 1.5]
+    # Two prices are too few for the mean of three that presma=True starts from.
+    np.testing.assert_array_equal(recursive.to_numpy(), [math.nan, math.nan] if presma else [1.0, 1.5])
     full_recursive = frame.select(ti.ema("close", length=3, presma=presma, talib=False)).to_series()
     expected_recursive = [math.nan, math.nan, 7 / 3, 7 / 3, 31 / 6] if presma else [1, 1.5, 2.75, 2.75, 5.375]
     np.testing.assert_allclose(full_recursive.to_numpy(), expected_recursive)

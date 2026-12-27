@@ -645,8 +645,14 @@ def rolling_ranks(history: FloatArray, queries: FloatArray, window: int) -> tupl
 
 
 @njit(cache=True)
-def _rolling_linear(values: FloatArray, window: int, centered: bool) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Return sums, ascending weighted sums, and centered linear covariances."""
+def _rolling_linear(
+    values: FloatArray, window: int, centered: bool, ascending: bool = True
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Return sums, linearly weighted sums, and centered linear covariances.
+
+    Ascending weights give the newest value the weight window and the oldest 1,
+    descending weights the other way round.
+    """
     if window < 1:
         raise ValueError("window must be positive")
     size = len(values)
@@ -676,22 +682,29 @@ def _rolling_linear(values: FloatArray, window: int, centered: bool) -> tuple[Fl
             invalid = 0
         else:
             start = i
-            # Advancing ascending weights gives W_new = W_old - S_old + w*incoming.
-            # Subtract both compensated sum components before removing outgoing.
-            weight_sum, weight_correction = compensated_add(weight_sum, weight_correction, -total)
-            weight_sum, weight_correction = compensated_add(weight_sum, weight_correction, -correction)
+            # Advancing ascending weights gives W_new = W_old - S_old + w*incoming,
+            # advancing descending ones W_new = W_old + S_old - (w+1)*outgoing + incoming.
+            # Move both compensated sum components before removing outgoing.
+            step = -1.0 if ascending else 1.0
+            weight_sum, weight_correction = compensated_add(weight_sum, weight_correction, step * total)
+            weight_sum, weight_correction = compensated_add(weight_sum, weight_correction, step * correction)
             if i >= window:
                 if not np.isfinite(values[i - window]):
                     invalid -= 1
                 else:
-                    total, correction = compensated_add(total, correction, -(values[i - window] - anchor))
+                    outgoing = values[i - window] - anchor
+                    total, correction = compensated_add(total, correction, -outgoing)
+                    if not ascending:
+                        weight_sum, weight_correction = compensated_add(
+                            weight_sum, weight_correction, -(window + 1) * outgoing
+                        )
         for j in range(start, i + 1):
             if not np.isfinite(values[j]):
                 invalid += 1
                 continue
             delta = values[j] - anchor
             state_magnitude = max(state_magnitude, abs(values[j]))
-            weight = j - i + window
+            weight = j - i + window if ascending else i - j + 1
             total, correction = compensated_add(total, correction, delta)
             weight_sum, weight_correction = compensated_add(weight_sum, weight_correction, weight * delta)
         if i >= window - 1 and invalid == 0:
@@ -706,10 +719,9 @@ def _rolling_linear(values: FloatArray, window: int, centered: bool) -> tuple[Fl
                 state_magnitude = magnitude
                 for j in range(i - window + 1, i + 1):
                     delta = values[j] - anchor
+                    weight = j - i + window if ascending else i - j + 1
                     total, correction = compensated_add(total, correction, delta)
-                    weight_sum, weight_correction = compensated_add(
-                        weight_sum, weight_correction, (j - i + window) * delta
-                    )
+                    weight_sum, weight_correction = compensated_add(weight_sum, weight_correction, weight * delta)
                 centered_total = total + correction
                 centered_weight = weight_sum + weight_correction
             totals[i] = centered_total + window * anchor

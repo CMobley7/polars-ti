@@ -1377,7 +1377,10 @@ def test_grouped_constant_obv_keeps_scalar_extent(volume_type: pl.DataType, mode
         "AOBV_LR_2": pl.List(pl.Int64),
         "AOBV_SR_2": pl.List(pl.Int64),
     }
-    assert actual.rows() == [(group, 0, None, None, [0.0], [0.0], [0], [0]) for group in (4, 1, 3)]
+    # One row is too short for the mean that starts an EMA. RMA starts from it.
+    average = [nan if mode == "ema" else 0.0]
+    rows = [(group, 0, None, None, average, average, [0], [0]) for group in (4, 1, 3)]
+    assert_frame_equal(actual, pl.DataFrame(rows, schema=actual.schema, orient="row"), check_exact=True)
 
 
 @pytest.mark.parametrize("mode", ["obv", "ema", "rma"])

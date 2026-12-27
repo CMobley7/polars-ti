@@ -94,12 +94,13 @@ not drops; they are folded by an authoritative old↔new name map
 ## 4. Output differences (with reasons)
 
 Of the 387 shared columns (measured in TA-Lib mode vs the pandas golden):
-**363 match within tolerance** — 356 to floating-point noise
-(`max_abs`/`max_rel` ≤ 1e-6) and 7 that agree post-warmup with only a warm-up
-null-mask difference. The remaining 24 are accounted for below: **8** pinned to
-TA-Lib (§4a), **14** intentional convention divergences (§4b), and **2**
-documented special cases — KAMA's TA-Lib path (§4c) and the `HT_direction`
-string column. Every shared column is enforced per-column by
+**314 match within tolerance** — 302 to floating-point noise
+(`max_abs`/`max_rel` ≤ 1e-6) and 12 that agree post-warmup with only a warm-up
+null-mask difference. The remaining 73 are accounted for in the test-suite and,
+for the main cases, below: **15** pinned to TA-Lib and **21** corrected formulas
+(§4a), **32** intentional convention divergences (§4b), and **5** documented
+special cases — KAMA's TA-Lib path (§4c), the three `ott` columns and the
+`HT_direction` string column. Every shared column is enforced per-column by
 `tests/test_talib_parity.py` (TA-Lib mode) and `tests/test_native_parity.py`
 (native mode), using the verdicts in `tests/parity_exceptions.py`.
 
@@ -116,6 +117,26 @@ TA-Lib / the canonical definition and is pinned to TA-Lib in the test-suite.
 | `RSI_14` | off by ~18 | matches TA-Lib |
 | `TRIX_30_9` | off by ~1.8e-3 | matches TA-Lib (~3e-13) |
 | `CDL_HIGHWAVE`, `CDL_RICKSHAWMAN`, `CDL_SPINNINGTOP` | off by 100 (sign/scale) | match TA-Lib exactly |
+
+These formulas were wrong in pandas-ta in both modes, or on its native path.
+Polars-TI used to copy them. It now follows the authors.
+
+| Indicator | pandas-ta | Polars-TI and its source |
+| :--- | :--- | :--- |
+| `crsi` | the streak is only the direction of the last change: 1, 0 or -1 | the streak counts the days of the run: 1, 2, 3 upward, -1, -2, -3 downward, 0 for an unchanged price. The first price has none. The percent rank waits for a full window of returns, so the first value comes one row later (row 101 by default). [Connors Research, ConnorsRSI guidebook](https://www.qmatix.com/ConnorsRSI-Pullbacks-Guidebook.pdf), pp. 7-9. |
+| `cg` | the newest price has the largest weight | the newest price has weight 1, the oldest has weight `length`. Ehlers, "The CG Oscillator". |
+| `ssf`, also as `mamode="ssf"` | an angle in degrees goes into a cosine that expects radians | the angle is converted. [Ehlers, code listing 1](https://www.mesasoftware.com/papers/UltimateSmoother.pdf). `everget=True` was already right and is unchanged. |
+| `reflex`, `trendflex` | the same angle in the same filter, and `trendflex` adds up only the distances 1 to `length - 1` | the angle is converted, and `trendflex` counts to `length`. TA-Lib doesn't have these two. Ehlers' article (Stocks & Commodities, February 2020) could not be opened, the source is his code [as quoted in a forum](https://prorealcode.com/topic/reflex-indicator). His [listing of the same filter](https://www.mesasoftware.com/papers/UltimateSmoother.pdf) confirms the angle. |
+| `mama` with `talib=False` | period and phase in radians, a sum instead of a difference in the discriminator, period 0 where none can be calculated | degrees, the difference, and the previous period. [Ehlers, "MAMA"](https://www.mesasoftware.com/papers/MAMA.pdf). |
+
+`cg` equals TA-Lib's `CG` on positive prices, and `crsi` with `talib=True` equals
+`CRSI`. The native `crsi`, `ssf` and `mama` start differently from TA-Lib, see
+[the start of these indicators](talib.md#different-start-same-formula).
+
+`kvo`, `rvi` and `inertia` have two formulas now. By default they use the
+published one, through TA-Lib's `KVO` and `RVI`. pandas-ta's shorter formula stays
+available, see [TA-Lib & native paths](talib.md#kvo-rvi-and-inertia-have-two-formulas).
+`vidya`, and with it `ott`, uses TA-Lib's `VIDYA` by default.
 
 ### 4b. Intentional convention divergences (Polars-TI is canonical/better)
 
@@ -190,11 +211,13 @@ keeping the default output **byte-identical** to TA-Lib:
   `bop(scalar=2.0, talib=True)` is exactly `2 ×` the default.
 - **Non-linear parameters fall through to the native path**, which already
   applies them: `mamode` (atr, natr, accbands, dx), `ddof` (stdev, variance,
-  bbands), `drift` (cmo, dm, vidya, dx), `presma` (ema, t3, tema),
+  bbands), `drift` (cmo, dm, vidya, dx, rvi), `presma` (ema, t3, tema),
   `min_periods` (sma), the `fast_w`/`medium_w`/`slow_w` weights and `drift`
   (uo), and `c` (accbands). For `mama`/`ht_trendline` the `prenan` leading-NaN
   count is applied as a mask on both paths (routing to native would change the
   underlying algorithm, so it is not used).
+- **An explicit `mamode` of `kvo`, `rvi` and `inertia`** selects pandas-ta's
+  formula with that average, because TA-Lib's functions have a fixed one.
 
 At each parameter's TA-Lib default this is a no-op, so no golden column moves;
 every case is verified in `tests/test_round4_param_honoring.py`. A few
@@ -234,6 +257,13 @@ pandas-ta):
   long/short, Chandelier Exit direction). Guarded with `is_not_nan()`.
 - **EMA/RMA presma seeding** — a leading null/NaN no longer poisons the native
   EMA/RMA recursion (repairs `atr`, `natr`, `dema`, `zlma`, native ATR bands).
+- **EMA on short histories** — an average that starts from a mean gives no value
+  until enough prices for that mean exist. It used to start from a single price when
+  the whole history was shorter than `length`, so later candles changed those rows.
+  This also reached `qstick`, `zlma`, `aobv`, `efi`, `thermo`, `rmi`, `smc` and others
+  that use such an average. `ema(presma=False)` still starts from the first price.
+- **`hilo` and `avsl` on equal prices** — a price and an average that differ only by
+  rounding count as equal, see [Indicators](indicators.md#equal-prices).
 - **TA-Lib propagation** — indicators now thread `talib=` into every
   sub-indicator (see [§4c](#4c-native-vs-ta-lib-paths-talib-flag)).
 - **Restored/repaired indicators** — `ha`, `ichimoku`, `mama`, `pivots`, `hilo`,
@@ -297,7 +327,8 @@ committed golden fixtures generated from the pandas baseline and from TA-Lib:
 
 - `tests/_parity.py` — comparison engine + the rename map.
 - `tests/parity_exceptions.py` — per-column verdicts (`match`, `match_talib`,
-  `intentional`).
+  `intentional`, `definition`). A `definition` names the test that checks the
+  corrected formula.
 - `tests/test_talib_parity.py` — the full per-column TA-Lib-mode gate (every
   shared column matches the pandas golden except the documented exceptions).
 - `tests/test_native_parity.py` — the native-mode gate (with `NATIVE_DIVERGENCE`
@@ -330,7 +361,7 @@ the parity suite:
 | Fix | What changed |
 | :--- | :--- |
 | `psar` | Guarded reversal logic + a 2-bar guard, matching TA-Lib. |
-| `vidya` | SMA-seeded recurrence (correct warm-up seed). |
+| `vidya` | SMA-seeded recurrence (correct warm-up seed) on the native path. With TA-Lib the default is TA-Lib's `VIDYA`, which starts from the first price. |
 | `cdl_doji` | Shifted HL-range average + `<=` comparison. |
 | `natr` | Default `mamode="rma"`. |
 | `trima` | Asymmetric ceil/floor sub-windows. |

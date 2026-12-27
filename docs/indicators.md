@@ -34,11 +34,32 @@ TTM Trend reports nullable Int32 direction. Squeeze and Squeeze Pro keep their
 Float64 momentum and use nullable Int64 or Boolean flags. Their flag padding
 and unobserved classifications are null.
 
+An average that starts from a mean (`ema` by default, and everything that uses it)
+has no value until enough finite prices for that mean exist, counted from the first
+one. `ema(presma=False)` starts from the first price instead.
+
 A nondefault Z-score multiplier adds a `_std` token. Opt-in normalized EMA adds
 `_adjust1`, followed by `_presma0` when using a first-price seed. Integer MOM
 returns a real-valued price difference. See the
 [November correctness and migration note](upstream/2026-11-19-indicator-correctness.md)
 for the full rules and examples.
+
+## Equal prices
+
+`hilo` compares the close with an average, and `avsl` two averages with each other.
+In quiet markets both sides are often equal, and then rounding alone would decide.
+Two prices therefore count as equal when they differ by at most 1e-12 of the smaller
+one, or by at most the storage precision for Float32 columns.
+
+- `hilo`: a close equal to its average is neither above nor below it, so the previous
+  side stays.
+- `avsl`: a volume-price difference of 0 counts as positive, as in its formula.
+
+Averages with a fixed window (`sma`, `wma`, `trima`, `linreg`, `midpoint`) are compared
+with the native calculation, also with `talib=True`. TA-Lib's running sums keep
+rounding errors of older prices, which can exceed a real price step after a long
+history. The printed lines keep TA-Lib's values. Recursive averages such as `ema`
+are compared as they are.
 
 ## Candles (65)
 
@@ -183,6 +204,15 @@ for the full rules and examples.
 | `uo` | 1 | ✓ | Ultimate Oscillator (UO) |
 | `vwmacd` | 3 | ✓ | Volume Weighted MACD (VWMACD) |
 | `willr` | 1 | ✓ | Williams %R (WILLR) |
+
+The streak in `crsi` counts the days of the current run: 1, 2, 3 for rising closes,
+-1, -2, -3 for falling ones and 0 for an unchanged or missing close.
+
+`inertia`, `rvi` and `kvo` have the default `mamode=None`. With TA-Lib it means the
+published formula of TA-Lib's `RVI` or `KVO`. A given `mamode` selects pandas-ta's
+formula with that average. See
+[the two formulas](talib.md#kvo-rvi-and-inertia-have-two-formulas), also for the
+different numbers without TA-Lib.
 
 `rsi("close", length=3, wilder=True)` publishes `RSI_3_wilder` after
 three consecutive price changes. A run seeded with zero gain and loss
@@ -381,6 +411,8 @@ width uses the standard deviation of raw closes. See the
 backend routing, result names and examples.
 
 ## Volume (25)
+
+`vwma` and `vwmacd` have no value for a window without any volume.
 
 | Function | Outputs | TA-Lib | Description |
 | :--- | :---: | :---: | :--- |

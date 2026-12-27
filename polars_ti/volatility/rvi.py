@@ -2,13 +2,20 @@
 # =============================================================================
 # Polars RVI Implementation
 # =============================================================================
+from functools import partial
+
 import numpy as np
 import polars as pl
 
 from polars_ti._typing import IntoExpr
+from polars_ti.utils._gap_restart import run_finite_spans
 from polars_ti.utils._price import legacy_float_array
 from polars_ti.utils._rolling import rolling_standard_deviation
 from polars_ti.utils._validate import v_expr
+
+# TA-Lib's default. Dorsey's index measures the deviation over 10 candles,
+# whatever the period of the smoothing.
+_TALIB_DEVIATION_PERIOD = 10
 
 
 def _rolling_std(arr: np.ndarray, length: int, ddof: int) -> np.ndarray:
@@ -43,13 +50,14 @@ def _pl_rvi_single(
     arr: np.ndarray,
     length: int,
     scalar: float,
-    mamode: str,
+    mamode: str | None,
     drift: int,
     talib: bool = True,
 ) -> np.ndarray:
     """Core RVI computation on a NumPy array.
 
-    Mirrors OLD pandas-ta ``_rvi``:
+    Without a mamode, TA-Lib's ``RVI`` where it covers the setting. Otherwise our
+    formula, which mirrors OLD pandas-ta ``_rvi``:
         std = stdev(source, length)
         pos, neg = unsigned_differences(source, drift)
         pos_avg = ma(mode, pos * std, length)
@@ -65,9 +73,19 @@ def _pl_rvi_single(
     from polars_ti.overlap.ema import _ema_numba
 
     n = len(arr)
-    if n == 0 or length < 2:
+    if n == 0 or length < 1:
         return np.full(n, np.nan)
     use_talib = bool(talib) and Imports["talib"]
+
+    if mamode is None and use_talib and drift == 1:
+        from talib import RVI
+
+        # C alone repeats its last value on a missing price and has no right one after it.
+        index = run_finite_spans(arr, 1, partial(RVI, timeperiod=length, stddevperiod=_TALIB_DEVIATION_PERIOD))
+        return index * (scalar / 100.0)
+
+    if length < 2:
+        return np.full(n, np.nan)
 
     if use_talib:
         from talib import STDDEV
@@ -129,7 +147,7 @@ def rvi(
     scalar: float = 100.0,
     refined: bool = False,
     thirds: bool = False,
-    mamode: str = "ema",
+    mamode: str | None = None,
     drift: int = 1,
     talib: bool = True,
     offset: int = 0,
@@ -139,7 +157,21 @@ def rvi(
     RVI adds up standard deviations based on price direction (unlike RSI
     which adds up price changes).
 
+    There are two formulas, and mamode chooses between them:
+
+    - Left out (None), with drift=1, talib=True and TA-Lib installed: TA-Lib's
+      RVI, which follows Dorsey. It smooths the standard deviations of 10 candles
+      with Wilder's average over ``length``. A length of 1 is allowed.
+    - Given, or with talib=False, or without TA-Lib: the formula of pandas-ta. It
+      uses ``length`` for both the deviation and the chosen average, and needs a
+      length of at least 2.
+
+    So the default gives other numbers on a system without TA-Lib. Pass
+    mamode="ema" for the same formula everywhere.
+
     Sources:
+        Donald Dorsey, "The Relative Volatility Index", Technical Analysis of
+        Stocks & Commodities 11:6 (June 1993)
         https://www.tradingview.com/support/solutions/43000594684-relative-volatility-index/
 
     Args:
@@ -150,10 +182,11 @@ def rvi(
         scalar: Scale factor. Default: 100.0
         refined: Average of RVI(high) and RVI(low). Default: False
         thirds: Average of high, low, and close. Default: False
-        mamode: MA type. Default: 'ema'
-        drift: The diff period. Default: 1
-        talib: Use TA-Lib STDDEV/EMA (matches OLD talib mode) when available.
-            Default: True
+        mamode: MA type of our formula. Default: None, which means TA-Lib's RVI,
+            or 'ema' where our formula is used
+        drift: The diff period. Other values than 1 use our formula. Default: 1
+        talib: If True and TA-Lib installed, uses TA-Lib's RVI, or with a given
+            mamode TA-Lib's STDDEV and averages. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:

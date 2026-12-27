@@ -6,7 +6,7 @@ from numpy.typing import NDArray
 
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils._prefix import run_after_prefix
-from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._price import c_price_array, legacy_float_array
 from polars_ti.utils._validate import v_expr
 
 
@@ -78,10 +78,14 @@ def vidya(
 
     Variable Index Dynamic Average (VIDYA) was developed by Tushar Chande.
     It is similar to an EMA but it has a dynamically adjusted lookback
-    period dependent on relative price volatility as measured by CMO. For
-    positive drift, seed with the mean of the last ``length`` closes one bar
-    before the first structurally eligible CMO window, counting from the
-    first finite close.
+    period dependent on relative price volatility as measured by CMO.
+
+    TA-Lib starts the average from the first close and prints it once the CMO
+    window is complete. The native route starts one bar earlier, with the mean
+    of the last ``length`` closes before the first structurally eligible CMO
+    window at positive drift, counting from the first finite close. Both follow
+    the same recursion afterwards, so they approach each other only as fast as
+    the price moves in one direction.
 
     Sources:
         https://www.tradingview.com/script/hdrf0fXV-Variable-Index-Dynamic-Average-VIDYA/
@@ -91,7 +95,7 @@ def vidya(
         length: CMO period. Default: 14
         drift: Difference period for CMO. The native route uses the integer
             lag resolved by Polars. Default: 1
-        talib: If True and TA-Lib available, uses TA-Lib for CMO at drift 1. Default: True
+        talib: If True and TA-Lib available, uses TA-Lib's VIDYA at drift 1. Default: True
         offset: Shift result by N periods. Default: 0
 
     Returns:
@@ -106,35 +110,32 @@ def vidya(
 
     _length = length
     _drift = drift
-    # TA-Lib CMO hardcodes drift=1; the native path computes the CMO momentum with
-    # `.diff(_drift)`, so honor a non-default drift by falling through to native.
+    # TA-Lib measures one-bar changes only, so another drift stays native.
     _use_talib = Imports["talib"] and v_talib(talib) and drift == 1
 
     def compute_vidya(s: pl.Series) -> pl.Series:
         arr = legacy_float_array(s)
 
+        if _use_talib:
+            from talib import VIDYA
+
+            return pl.Series(c_price_array(VIDYA, (arr,), timeperiod=_length, cmoperiod=_length))
+
         # Calculate alpha
         alpha = 2.0 / (_length + 1)
 
-        # Calculate CMO
-        if _use_talib:
-            from talib import CMO
-
-            cmo_vals = CMO(arr, _length) / 100.0  # Scale to 0-1
-            effective_drift = 1
-        else:
-            # Classic fork (commit 1474768) inlines a rolling-sum CMO here — the
-            # flat pos/neg window sums, NOT the standalone (Wilder-smoothed) CMO
-            # indicator. Keep it inlined so VIDYA tracks the classic reference
-            # regardless of the standalone cmo()'s smoothing convention.
-            mom, effective_drift = _native_momentum(pl.Series(arr), _drift)
-            pos = mom.clip(lower_bound=0)
-            neg = mom.clip(upper_bound=0).abs()
-            pos_sum = pos.rolling_sum(window_size=_length)
-            neg_sum = neg.rolling_sum(window_size=_length)
-            total = pos_sum + neg_sum
-            cmo_col = pl.when(total != 0).then((pos_sum - neg_sum) / total).otherwise(None)
-            cmo_vals = pl.select(cmo_col).to_series().to_numpy()  # already in [-1, 1]
+        # Classic fork (commit 1474768) inlines a rolling-sum CMO here — the
+        # flat pos/neg window sums, NOT the standalone (Wilder-smoothed) CMO
+        # indicator. Keep it inlined so VIDYA tracks the classic reference
+        # regardless of the standalone cmo()'s smoothing convention.
+        mom, effective_drift = _native_momentum(pl.Series(arr), _drift)
+        pos = mom.clip(lower_bound=0)
+        neg = mom.clip(upper_bound=0).abs()
+        pos_sum = pos.rolling_sum(window_size=_length)
+        neg_sum = neg.rolling_sum(window_size=_length)
+        total = pos_sum + neg_sum
+        cmo_col = pl.when(total != 0).then((pos_sum - neg_sum) / total).otherwise(None)
+        cmo_vals = pl.select(cmo_col).to_series().to_numpy()  # already in [-1, 1]
 
         # Clamp |CMO| to [0, 1] and treat NaN as 0 so that ``alpha * abs_cmo``
         # stays in [0, alpha] and the recurrence is a stable convex combination

@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 from numba import njit
-from numpy import arctan, nan, zeros_like
+from numpy import arctan, degrees, nan, zeros_like
 
 
 @njit(cache=True)
 def nb_mama(x, fastlimit, slowlimit, prenan):
+    """Calculate MAMA and FAMA as in Ehlers' listing, which measures angles in degrees."""
     a, b, m = 0.0962, 0.5769, x.size
     p_w, smp_w, smp_w_c = 0.2, 0.33, 0.67
 
@@ -25,17 +26,19 @@ def nb_mama(x, fastlimit, slowlimit, prenan):
     for i in range(3, m):
         adj_prev_period = 0.075 * period[i - 1] + 0.54
 
+        # Equal prices have to cancel exactly, so differences are taken first. A
+        # rounding residue would choose the phase, and with it the speed.
         # WMA(x,4) & Detrended WMA(x,4)
         wma4[i] = 0.4 * x[i] + 0.3 * x[i - 1] + 0.2 * x[i - 2] + 0.1 * x[i - 3]
-        dt[i] = adj_prev_period * (a * wma4[i] + b * wma4[i - 2] - b * wma4[i - 4] - a * wma4[i - 6])
+        dt[i] = adj_prev_period * (a * (wma4[i] - wma4[i - 6]) + b * (wma4[i - 2] - wma4[i - 4]))
 
         # Quadrature(Detrender) and In Phase Component
-        q1[i] = adj_prev_period * (a * dt[i] + b * dt[i - 2] - b * dt[i - 4] - a * dt[i - 6])
+        q1[i] = adj_prev_period * (a * (dt[i] - dt[i - 6]) + b * (dt[i - 2] - dt[i - 4]))
         i1[i] = dt[i - 3]
 
         # Phase Q1 and I1 by 90 degrees
-        ji[i] = adj_prev_period * (a * i1[i] + b * i1[i - 2] - b * i1[i - 4] - a * i1[i - 6])
-        jq[i] = adj_prev_period * (a * q1[i] + b * q1[i - 2] - b * q1[i - 4] - a * q1[i - 6])
+        ji[i] = adj_prev_period * (a * (i1[i] - i1[i - 6]) + b * (i1[i - 2] - i1[i - 4]))
+        jq[i] = adj_prev_period * (a * (q1[i] - q1[i - 6]) + b * (q1[i - 2] - q1[i - 4]))
 
         # Phasor Addition for 3 Bar Averaging
         i2[i] = i1[i] - jq[i]
@@ -47,16 +50,16 @@ def nb_mama(x, fastlimit, slowlimit, prenan):
 
         # Homodyne Discriminator
         re[i] = i2[i] * i2[i - 1] + q2[i] * q2[i - 1]
-        im[i] = i2[i] * q2[i - 1] + q2[i] * i2[i - 1]
+        im[i] = i2[i] * q2[i - 1] - q2[i] * i2[i - 1]
 
         # Smooth Re & Im
         re[i] = p_w * re[i] + (1 - p_w) * re[i - 1]
         im[i] = p_w * im[i] + (1 - p_w) * im[i - 1]
 
         if im[i] != 0.0 and re[i] != 0.0:
-            period[i] = 360 / arctan(im[i] / re[i])
+            period[i] = 360 / degrees(arctan(im[i] / re[i]))
         else:
-            period[i] = 0
+            period[i] = period[i - 1]
 
         if period[i] > 1.5 * period[i - 1]:
             period[i] = 1.5 * period[i - 1]
@@ -71,7 +74,7 @@ def nb_mama(x, fastlimit, slowlimit, prenan):
         smp[i] = smp_w * period[i] + smp_w_c * smp[i - 1]
 
         if i1[i] != 0.0:
-            phase[i] = arctan(q1[i] / i1[i])
+            phase[i] = degrees(arctan(q1[i] / i1[i]))
 
         dphase = phase[i - 1] - phase[i]
         if dphase < 1:

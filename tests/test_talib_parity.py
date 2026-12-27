@@ -49,14 +49,13 @@ TALIB_DIVERGENCE = {
     # OLD baked in the buggy ema default in BOTH goldens; NEW talib-mode NATR
     # matches talib.NATR exactly (pinned by tests/volatility/test_natr_polars.py).
     "NATR_14": "classic b914429: NATR mamode default rma; NEW talib matches talib.NATR (OLD golden used ema)",
-    # classic 1474768 (downstream of the VIDYA SMA-seed fix): OTT defaults to
-    # mamode="vidya", and its OTTSL field IS vidya(length=5) exactly. The OLD
-    # goldens baked in the buggy zero-seed VIDYA, so OTT/OTTSL/OTTd diverge in
-    # BOTH modes. OTTSL == NEW vidya (validated vs the classic fork); OTT/OTTd
-    # are deterministic transforms of it.
-    "OTT_5_2.4": "classic 1474768: OTTSL == seed-fixed vidya(5); OLD golden used zero-seed vidya",
-    "OTTSL_5_2.4": "classic 1474768: OTTSL == seed-fixed vidya(5); OLD golden used zero-seed vidya",
-    "OTTd_5_2.4": "classic 1474768: OTT direction derived from seed-fixed vidya; OLD golden used zero-seed vidya",
+    # OTT defaults to mamode="vidya", and its OTTSL field IS vidya(length=5)
+    # exactly, in this mode TA-Lib's VIDYA. The OLD goldens baked in a zero-seed
+    # VIDYA, so OTT/OTTSL/OTTd diverge in BOTH modes. OTT/OTTd are deterministic
+    # transforms of OTTSL (test_vidya_and_ott_use_the_average_of_talib).
+    "OTT_5_2.4": "OTTSL == talib.VIDYA(5); OLD golden used zero-seed vidya",
+    "OTTSL_5_2.4": "OTTSL == talib.VIDYA(5); OLD golden used zero-seed vidya",
+    "OTTd_5_2.4": "OTT direction derived from talib.VIDYA; OLD golden used zero-seed vidya",
 }
 
 
@@ -90,7 +89,7 @@ def test_full_talib_parity_has_broad_coverage(report):
     # against talib_reference rather than the pandas golden here.)
     #
     # The EMA-seed alignment reclassified DEMA_10 (match_talib) plus the
-    # ZL_EMA/TSI/TMO/EFI/KVO family (intentional) out of pandas-golden grading:
+    # ZL_EMA/TSI/TMO/EFI family (intentional) out of pandas-golden grading:
     # their native output now matches TA-Lib and is pinned native==talib by
     # tests/overlap/test_native_talib_alignment.py. STDEV_30/VAR_30 also moved to
     # intentional (ddof=0 population default), pinned by the ddof regression test.

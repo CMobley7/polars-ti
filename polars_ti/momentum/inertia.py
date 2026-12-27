@@ -18,7 +18,7 @@ def inertia(
     scalar: float = 100.0,
     refined: bool = False,
     thirds: bool = False,
-    mamode: str = "ema",
+    mamode: str | None = None,
     talib: bool = True,
     offset: int = 0,
 ) -> PlExpr:
@@ -26,6 +26,11 @@ def inertia(
 
     RVI smoothed by Least Squares Moving Average.
     Positive Inertia > 50, Negative Inertia < 50.
+
+    The RVI comes from ``rvi``, which has two formulas. Without a mamode it is
+    TA-Lib's RVI, with one, or with talib=False, or without TA-Lib it is the
+    formula of pandas-ta. So the default gives other numbers on a system without
+    TA-Lib. Pass mamode="ema" for the same formula everywhere.
 
     Args:
         close: Column name or pl.Expr for 'close' prices
@@ -36,7 +41,8 @@ def inertia(
         scalar: RVI scalar. Default: 100
         refined: Use refined RVI. Default: False
         thirds: Use thirds RVI. Default: False
-        mamode: MA mode for RVI. Default: 'ema'
+        mamode: MA mode of our RVI formula. Default: None, which means TA-Lib's
+            RVI, or 'ema' where our formula is used
         talib: If True and TA-Lib installed, uses TA-Lib for RVI and LINREG. Default: True
         offset: Shift result. Default: 0
 

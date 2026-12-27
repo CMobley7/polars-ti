@@ -4,8 +4,10 @@
 import numpy as np
 import polars as pl
 import pytest
+from _upstream_oracles import flex_reference
 
 from polars_ti.cycles.reflex import reflex
+from polars_ti.trend.trendflex import trendflex
 
 
 class TestPlReflex:
@@ -64,3 +66,19 @@ class TestPlReflex:
         valid = vals[~np.isnan(vals)]
         # Should be roughly bounded like an oscillator
         assert np.abs(valid).max() <= 5  # Max normalized value is 5
+
+
+FLEX_SERIES = {
+    "trending": 100 + 0.3 * np.arange(300) + np.random.default_rng(5).normal(0, 1, 300),
+    "swinging": 100 + 5 * np.sin(np.arange(300) / 6) + np.random.default_rng(6).normal(0, 0.5, 300),
+}
+
+
+@pytest.mark.parametrize("indicator", [reflex, trendflex])
+@pytest.mark.parametrize("prices", FLEX_SERIES.values(), ids=FLEX_SERIES)
+@pytest.mark.parametrize("smooth", [20, 7])
+def test_the_smoothing_angle_is_converted_from_degrees(indicator, prices, smooth):
+    values = pl.DataFrame({"close": prices}).select(indicator("close", 20, smooth)).to_series().to_numpy()
+    expected = flex_reference(prices, 20, smooth, 0.04, 3.14159, 1.414, reflex=indicator is reflex)
+    assert np.isnan(values[:20]).all()
+    np.testing.assert_allclose(values[20:], expected[20:], rtol=1e-9)

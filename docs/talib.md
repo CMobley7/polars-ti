@@ -39,7 +39,9 @@ df.ti.study(ti.AllStudy, talib=False)   # request native routes
 When an indicator can be computed two ways, Polars-TI follows a deliberate rule:
 
 - **`talib=True`** reproduces **TA-Lib** output.
-- **`talib=False`** reproduces **pandas-ta's native** semantics.
+- **`talib=False`** reproduces **pandas-ta's native** semantics, except where its
+  formula contradicts the author of the indicator. Those are
+  [corrected](differences-from-pandas-ta.md#4a-polars-ti-is-more-correct-old-value-was-a-bug).
 
 For most indicators the two modes now agree — the native paths were aligned to
 TA-Lib wherever pandas-ta's own native path was buggy. Seeding still depends on
@@ -70,6 +72,51 @@ TA-Lib's KAMA (different internal fast/slow constants). The full list is in
 - **Other settings of these indicators** use the native route by default and are an
   error with `talib=True`. `ha` has no such setting. Lengths must be whole numbers on
   both routes.
+
+- **`vwma` and `vwmacd`** use TA-Lib's `VWMA` for lengths above 1. A window without
+  any volume has no value on either route. TA-Lib returns the price for length 1 even
+  without trades, so that length stays native. The signal of `vwmacd` is averaged on
+  every complete stretch of its line separately.
+- **`avsl`** uses TA-Lib's `VWMA` and `SMA`, but the sign of its volume-price
+  difference comes from the native averages on both routes. **`hilo`** likewise chooses
+  its side with the native averages for modes with a fixed window. TA-Lib's running
+  sums are too inexact there, see [Equal prices](indicators.md#equal-prices).
+- **`vidya`** uses TA-Lib's `VIDYA` at `drift=1`, with `length` for both of its
+  periods, and so do `ott` and `mamode="vidya"`. TA-Lib refuses length 1.
+  `smma(mamode="vidya")` keeps the native start value, because TA-Lib's first value
+  comes one row too late for it. `smma(mamode="dema")` has no values with TA-Lib's
+  `DEMA`, which needs more prices than the start window has. Without TA-Lib it starts
+  with the mean of that window.
+
+### `kvo`, `rvi` and `inertia` have two formulas
+
+| | Default: `mamode` left out, `talib=True`, TA-Lib installed | `mamode` given, or `talib=False`, or no TA-Lib |
+| :--- | :--- | :--- |
+| `kvo` | TA-Lib's `KVO`, after Klinger's article of 1997. Volume is weighted with the candle's share of the range of the running trend, times 100. Line and signal start on the same row. | pandas-ta's formula: the whole volume with the sign of the change of HLC3 |
+| `rvi` | TA-Lib's `RVI`, after Dorsey's article of 1993. The deviation of 10 candles is smoothed with Wilder's average over `length`. | pandas-ta's formula: deviation and average both over `length` |
+| `inertia` | the line fit of that `rvi` | the line fit of that `rvi` |
+
+**Without TA-Lib the default gives other numbers**, because our own code has only the
+right-hand formula. Pass `mamode="ema"` to get the same formula on every system.
+
+- `kvo` with a period of 1 and `rvi` with a `drift` other than 1 always use the
+  right-hand formula. TA-Lib doesn't cover these settings.
+- `rvi` accepts length 1 with TA-Lib's formula. The other one needs at least 2.
+- After a candle with a missing value, `kvo` starts again with the next one. The row
+  of the incomplete candle stays missing. TA-Lib's function alone would print nothing
+  for the rest of the series, or even a value on that candle. `rvi` with TA-Lib's
+  formula starts again after a missing price in the same way. `inertia` comes back
+  later: TA-Lib's line fit first has to add up its window anew, which it does every
+  32 times `length` rows.
+
+### Different start, same formula
+
+| Indicator | Difference |
+| :--- | :--- |
+| `mama` | TA-Lib starts later. In the tests both lines agree within 1e-11 after 500 rows, on most data much earlier. FAMA is the slow one: at the slow limit of 0.05 its start fades by only 2.5% per row. **After flat stretches, or on prices that repeat often, they can differ widely:** equal prices have no phase, TA-Lib keeps a rounding residue there, and the residue chooses the speed of its average. The native route lets equal prices cancel exactly. |
+| `ssf` (native only) | It starts from the first two prices, TA-Lib's `SSF` from the first three. The difference is below 1e-9 of the price after 5 lengths and below 1e-14 after 12. |
+| `vidya`, `ott` | TA-Lib starts from the first price and prints from row `length`, the native route from a mean in row `length - 1`. The difference fades only while the price moves in one direction. On a series that keeps alternating it stays. |
+| `crsi` | None with `talib=True`. With `talib=False` both averages start as in the native `rsi`, from the first change instead of a mean. At the default lengths that has faded by the first value if the price moves, but it stays while the price stands still. |
 
 ### Accepted differences
 
@@ -116,7 +163,9 @@ every kind of data, apart from the accepted differences.
 | `median` | windows that hold a NaN input |
 | `mcgd`, `pvt`, `wad`, `nvi` | other first rows; TA-Lib NVI also has no length |
 | `rma`, `cksp` | other seed; with `presma=True` or `tvmode=True` other values after a gap |
-| `cg`, `fisher`, `kdj`, `ssf`, centered `dpo` | another formula or start |
+| `cg` | windows that add up to zero: TA-Lib gives a number, native NaN |
+| `ssf` | another start |
+| `fisher`, `kdj`, centered `dpo` | another formula or start |
 
 ## CI coverage
 

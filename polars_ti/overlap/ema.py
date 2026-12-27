@@ -43,7 +43,12 @@ def _ema_numba(close, length, presma=True, adjust=False):
             fv = i
             break
 
-    if presma and fv >= 0 and fv + length <= n:
+    if presma and fv + length > n:
+        # Too short for the mean. A start from the first price instead would be
+        # replaced as soon as later candles complete the seed window.
+        return result
+
+    if presma and fv >= 0:
         # SMA seed over the first ``length`` FINITE values (contiguous from the
         # first finite index), placed at ``fv+length-1`` — exactly matching
         # TA-Lib's EMA warmup, including on leading-NaN inputs. For a fully finite
@@ -290,8 +295,9 @@ def ema(
         close: Column name or pl.Expr for 'close' prices
         length: Span period for EMA calculation. Default: 10
         talib: Use TA-Lib for eligible recursive, SMA-seeded EMA. Default: True
-        presma: Seed with an SMA. Adjusted mode waits for the first complete
-            finite window. When False, start at the first observed price. Default: True
+        presma: Seed with an SMA and publish nothing before its window is
+            complete. Adjusted mode waits for the first complete finite window.
+            When False, start at the first observed price. Default: True
         adjust: Normalize exponential weights over observed prices. This mode
             uses Polars for ordinary data with a stable evaluation when needed.
             With gap_policy="legacy", it carries the last output across missing rows.

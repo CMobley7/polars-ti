@@ -8,9 +8,30 @@ import polars as pl
 from numba import njit
 
 from polars_ti._typing import IntoExpr
-from polars_ti.utils._price import legacy_float_array
+from polars_ti.utils._price import equal_prices, legacy_float_array, price_tolerance
 from polars_ti.utils._rolling import rolling_sum
 from polars_ti.utils._validate import v_expr
+
+
+@njit(cache=True)
+def nb_exact_small_vpc(
+    vpc_arr: np.ndarray, weighted_arr: np.ndarray, plain_arr: np.ndarray, tolerance: float
+) -> np.ndarray:
+    """Replace each volume-price difference between -1 and 1 by the one of exact averages.
+
+    The formula turns such a value into -1 or 1, so rounding must not choose its
+    sign: averages that are equal up to rounding give exactly 0.
+    """
+    result = vpc_arr.copy()
+    for i in range(len(vpc_arr)):
+        if np.isnan(vpc_arr[i]):
+            continue
+        difference = weighted_arr[i] - plain_arr[i]
+        if equal_prices(weighted_arr[i], plain_arr[i], tolerance):
+            result[i] = 0.0
+        elif abs(difference) < 1:
+            result[i] = difference
+    return result
 
 
 @njit(cache=True)
@@ -90,7 +111,9 @@ def avsl(
         slow_period: Long period. Default: 26
         scalar: Band multiplier. Default: 2.0
         offset: Shift result by N periods. Default: 0
-        talib: If True and TA-Lib installed, uses TA-Lib for VWMA and SMAs. Default: True
+        talib: If True and TA-Lib installed, uses TA-Lib for VWMA and SMAs. The
+            sign of the volume-price difference always comes from our own
+            averages, so rounding never chooses it. Default: True
 
     Returns:
         pl.Expr: AVSL stop-loss expression
@@ -127,12 +150,20 @@ def avsl(
     vol_slow = sma(volume_expr, length=slow_period, talib=talib)
     vm = vol_fast / vol_slow
 
+    # TA-Lib's running sums are too inexact to decide a sign close to zero.
+    real_close, real_volume = close_expr.cast(pl.Float64), volume_expr.cast(pl.Float64)
+    exact_weighted = vwma(real_close, real_volume, length=slow_period, talib=False)
+    exact_plain = sma(real_close, length=slow_period, talib=False)
+
     def compute_avsl_final(struct: pl.Series) -> pl.Series:
         df = struct.struct.unnest()
         low_arr = legacy_float_array(df["_low"])
         vpc_arr = df["_vpc"].to_numpy().astype(np.float64)
         vpr_arr = df["_vpr"].to_numpy().astype(np.float64)
         vm_arr = df["_vm"].to_numpy().astype(np.float64)
+
+        weighted_arr, plain_arr = (legacy_float_array(df[name]) for name in ("_weighted", "_plain"))
+        vpc_arr = nb_exact_small_vpc(vpc_arr, weighted_arr, plain_arr, price_tolerance(df["_close"]))
 
         result = nb_avsl_core_logic(low_arr, vpc_arr, vpr_arr, vm_arr, _scalar, _slow)
 
@@ -152,6 +183,9 @@ def avsl(
                 vpc.alias("_vpc"),
                 vpr.alias("_vpr"),
                 vm.alias("_vm"),
+                exact_weighted.alias("_weighted"),
+                exact_plain.alias("_plain"),
+                close_expr.alias("_close"),
             ]
         )
         .map_batches(compute_avsl_final, return_dtype=pl.Float64)

@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import math
+
 from numba import njit
 from numpy import copy, cos, exp
 
@@ -7,7 +9,8 @@ from numpy import copy, cos, exp
 def nb_ssf(x, n, pi, sqrt2):
     m, ratio, result = x.size, sqrt2 / n, copy(x)
     a = exp(-pi * ratio)
-    b = 2 * a * cos(180 * ratio)
+    # Ehlers' listing gives the angle as 180 degrees * ratio.
+    b = 2 * a * cos(math.pi * ratio)
     c = a * a - b + 1
 
     # result[:2] = x[:2]
@@ -55,12 +58,14 @@ def ssf(
 
     Sources:
         http://traders.com/documentation/feedbk_docs/2014/01/traderstips.html
+        https://www.mesasoftware.com/papers/UltimateSmoother.pdf (code listing 1)
 
     Args:
         close: Column name or pl.Expr for 'close' prices
         length: Filter period. Default: 20
         everget: Use Everget's calculation. Default: False
-        pi: Value of PI. Default: 3.14159
+        pi: Value of PI in the exponential, and with everget=True also in the
+            angle. Default: 3.14159
         sqrt2: Value of sqrt(2). Default: 1.414
         offset: Shift result by N periods. Default: 0
 

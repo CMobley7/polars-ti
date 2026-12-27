@@ -1,3 +1,5 @@
+import math
+
 from numba import njit
 
 # -*- coding: utf-8 -*-
@@ -10,7 +12,8 @@ from polars_ti.utils._rolling import rolling_difference
 def np_reflex(x, n, k, alpha, pi, sqrt2):
     m, ratio = x.size, 2 * sqrt2 / k
     a = exp(-pi * ratio)
-    b = 2 * a * cos(180 * ratio)
+    # Ehlers' listing gives the angle as 180 degrees * ratio.
+    b = 2 * a * cos(math.pi * ratio)
     c = a * a - b + 1
 
     _f = zeros_like(x, dtype=x.dtype)
@@ -61,13 +64,14 @@ def reflex(
 
     Sources:
         http://traders.com/Documentation/FEEDbk_docs/2020/02/TradersTips.html
+        https://prorealcode.com/topic/reflex-indicator (Ehlers' code as quoted there)
 
     Args:
         close: Column name or pl.Expr for 'close' prices.
         length: Period. Default: 20
         smooth: Period of internal SuperSmoother. Default: 20
         alpha: Alpha weight. Default: 0.04
-        pi: PI value. Default: 3.14159
+        pi: PI value in the exponential of the smoother. Default: 3.14159
         sqrt2: sqrt(2) value. Default: 1.414
         offset: Shift result by N periods. Default: 0
 

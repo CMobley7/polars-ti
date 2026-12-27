@@ -501,7 +501,7 @@ MA_FUNCTIONS = {
     "t3": "T3",
     "tema": "TEMA",
     "trima": "TRIMA",
-    "vidya": "CMO",
+    "vidya": "VIDYA",
     "wma": "WMA",
 }
 
@@ -613,6 +613,350 @@ def test_c_functions_never_hold_the_memory_of_the_user(name: str, case: str, mon
     assert_frame_equal(frame, expected, check_exact=True)
 
 
+def _volume_cases(rows: int = 6_000) -> dict[str, pl.DataFrame]:
+    """Return prices near 100 with different shares and lengths of pauses in trading."""
+    random = np.random.default_rng(3)
+    walk = np.round(100 * np.exp(np.cumsum(random.normal(0, 2e-4, rows))), 2)
+    quiet = np.round(100 + np.cumsum(random.choice([-0.01, 0, 0.01], rows, p=[0.02, 0.96, 0.02])), 2)
+    volume = np.round(random.lognormal(0, 1.5, rows), 4)
+
+    def without(share: float) -> np.ndarray:
+        return np.where(random.random(rows) < share, 0.0, volume)
+
+    def paused(shortest: int, longest: int) -> np.ndarray:
+        result = volume.copy()
+        for start in range(100, rows - 100, 150):
+            result[start : start + int(random.integers(shortest, longest + 1))] = 0
+        return result
+
+    cases = {
+        "trades in every candle": (walk, volume),
+        "20% without trades": (walk, without(0.2)),
+        "60% without trades": (walk, without(0.6)),
+        "quiet prices": (quiet, without(0.2)),
+        "pauses shorter than fast": (walk, paused(8, 11)),
+        "pauses longer than slow": (walk, paused(27, 60)),
+    }
+    return {
+        name: pl.DataFrame({"close": close, "low": np.round(close - 0.02, 2), "volume": traded})
+        for name, (close, traded) in cases.items()
+    }
+
+
+VOLUME_AVERAGES = {
+    "vwma": lambda **kw: [ti.vwma("close", "volume", **kw)],
+    "vwmacd": lambda **kw: ti.vwmacd("close", "volume", **kw),
+    "avsl": lambda **kw: [ti.avsl("close", "low", "volume", **kw)],
+}
+
+
+@pytest.mark.parametrize("name", VOLUME_AVERAGES)
+def test_volume_averages_agree_when_candles_have_no_trades(name: str) -> None:
+    missing = 0
+    for case, frame in _volume_cases().items():
+        native, accelerated = (frame.select(VOLUME_AVERAGES[name](talib=talib)) for talib in (False, True))
+        assert accelerated.schema == native.schema
+        for column in native.columns:
+            left, right = (values[column].fill_null(np.nan).to_numpy() for values in (native, accelerated))
+            np.testing.assert_array_equal(np.isnan(right), np.isnan(left), err_msg=f"{case}: {column}")
+            # Relative to the price: the lines are small differences of two averages near 100,
+            # so their own size says nothing about the rounding error they carry.
+            np.testing.assert_allclose(right, left, rtol=0, atol=RELATIVE_TOLERANCE * 100, err_msg=f"{case}: {column}")
+        missing += int(native.to_series(-1).is_nan().sum())
+    # Windows without any volume have no weighted average.
+    assert missing > 1_000
+
+
+@pytest.mark.parametrize(("name", "functions"), [("vwma", {"VWMA"}), ("vwmacd", {"VWMA"}), ("avsl", {"VWMA", "SMA"})])
+def test_volume_averages_run_the_weighted_average_of_talib(name: str, functions: set[str], c_calls: list[str]) -> None:
+    frame = candles(120)
+    frame.select(VOLUME_AVERAGES[name](talib=False))
+    assert c_calls == []
+    frame.select(VOLUME_AVERAGES[name]())
+    assert set(c_calls) == functions
+
+
+def test_every_average_of_vwmacd_comes_from_talib(monkeypatch: pytest.MonkeyPatch) -> None:
+    import talib
+
+    periods = set()
+    average = talib.VWMA
+
+    def recorded(*arrays: np.ndarray, timeperiod: int) -> np.ndarray:
+        periods.add(timeperiod)
+        return average(*arrays, timeperiod=timeperiod)
+
+    monkeypatch.setattr(talib, "VWMA", recorded)
+    candles(120).select(ti.vwmacd("close", "volume"))
+    assert periods == {12, 26, 9}
+
+
+def test_control_a_one_candle_signal_needs_a_trade() -> None:
+    """Control: the line has a value on the candle without trades, its own average has none."""
+    frame = pl.DataFrame({"close": [10.0, 11.0, 12.0, 13.0, 14.0], "volume": [2.0, 2.0, 2.0, 0.0, 1.0]})
+    line, histogram, signal = frame.select(ti.vwmacd("close", "volume", 2, 3, 1)).iter_columns()
+    np.testing.assert_allclose(line.to_numpy(), [np.nan, np.nan, 0.5, 0.5, 4 / 3], rtol=1e-12)
+    np.testing.assert_allclose(signal.to_numpy(), [np.nan, np.nan, 0.5, np.nan, 4 / 3], rtol=1e-12)
+    np.testing.assert_allclose(histogram.to_numpy(), [np.nan, np.nan, 0, np.nan, 0], atol=1e-12)
+
+
+def test_control_a_one_candle_volume_average_needs_a_trade() -> None:
+    """Control: TA-Lib would print the price of a candle without trades."""
+    frame = pl.DataFrame({"close": [10.0, 11.0, 12.0, 13.0], "volume": [2.0, 0.0, 3.0, 1.0]})
+    average = frame.select(ti.vwma("close", "volume", 1)).to_series()
+    np.testing.assert_array_equal(average.to_numpy(), [10, np.nan, 12, 13])
+    line, histogram, signal = frame.select(ti.vwmacd("close", "volume", 1, 2, 1)).iter_columns()
+    np.testing.assert_allclose(line.to_numpy(), [np.nan, np.nan, 0, 0.75], atol=1e-12)
+    np.testing.assert_allclose(signal.to_numpy(), line.to_numpy(), atol=1e-12)
+    np.testing.assert_allclose(histogram.to_numpy(), [np.nan, np.nan, 0, 0], atol=1e-12)
+
+
+@pytest.mark.parametrize("length", [2, 5, 14, 56])
+def test_vidya_and_ott_use_the_average_of_talib(length: int, c_calls: list[str]) -> None:
+    import talib
+
+    frame = candles(300)
+    expected = talib.VIDYA(frame["close"].to_numpy(), timeperiod=length, cmoperiod=length)
+    c_calls.clear()
+    average = frame.select(ti.vidya("close", length)).to_series().to_numpy()
+    center = _fields(frame.select(ti.ott("close", length))).to_series(1).to_numpy()
+    assert c_calls == ["VIDYA", "VIDYA"]
+    for actual in (average, center):
+        np.testing.assert_array_equal(actual, expected)
+        # The first value needs the change of every price in the window.
+        assert np.flatnonzero(np.isfinite(actual))[0] == length
+
+
+def test_control_vidya_settings_without_a_c_route(c_calls: list[str]) -> None:
+    """Control: another drift stays native, and the length that TA-Lib refuses stays an error."""
+    frame = candles(60)
+    drifted = frame.select(ti.vidya("close", 14, drift=3))
+    assert c_calls == []
+    assert_frame_equal(drifted, frame.select(ti.vidya("close", 14, drift=3, talib=False)), check_exact=True)
+    for build in (ti.vidya, partial(ti.ott, mamode="vidya")):
+        with pytest.raises(Exception, match="Bad Parameter"):
+            frame.select(build("close", length=1))
+
+
+def test_control_smma_starts_from_the_native_vidya() -> None:
+    """Control: TA-Lib has no value yet in the row that starts the recursion."""
+    frame = candles(60)
+    average = frame.select(ti.smma("close", 7, mamode="vidya"))
+    assert average.to_series().is_finite().to_list() == [False] * 6 + [True] * 54
+    assert_frame_equal(average, frame.select(ti.smma("close", 7, mamode="vidya", talib=False)), check_exact=True)
+    for rows in (7, 8, 30):
+        assert_frame_equal(frame.head(rows).select(ti.smma("close", 7, mamode="vidya")), average.head(rows))
+
+
+def test_control_smma_starts_from_the_mean_with_native_dema() -> None:
+    """Control: a native DEMA has no value yet in the row that starts the recursion.
+
+    On exactly ``length`` prices both of its averages are the mean of these prices.
+    """
+    frame = candles(60)
+    average = frame.select(ti.smma("close", 7, mamode="dema", talib=False))
+    assert average.to_series().is_finite().to_list() == [False] * 6 + [True] * 54
+    assert average.item(6, 0) == pytest.approx(frame["close"].head(7).mean(), rel=1e-15)
+    for rows in (7, 8, 30):
+        prefix = frame.head(rows).select(ti.smma("close", 7, mamode="dema", talib=False))
+        assert_frame_equal(prefix, average.head(rows), check_exact=True)
+
+
+@pytest.mark.parametrize("talib", [False, True])
+@pytest.mark.parametrize("dtype", [pl.Float64, pl.Int64])
+def test_connors_rsi_equals_talib_from_the_first_value(dtype: pl.DataType, talib: bool) -> None:
+    import talib as c
+
+    for seed in range(3):
+        frame = candles(420, step=0.8, seed=seed).select((pl.col("close") * 100).round(0).cast(dtype))
+        expected = c.CRSI(frame["close"].cast(pl.Float64).to_numpy())
+        actual = frame.select(ti.crsi("close", talib=talib)).to_series().to_numpy()
+        assert np.flatnonzero(np.isfinite(expected))[0] == 101
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=OSCILLATOR_FLOOR)
+
+
+@pytest.mark.parametrize("dtype", [pl.Float64, pl.Int64])
+@pytest.mark.parametrize("missing", [0, 5])
+def test_the_first_price_has_no_streak_to_average(missing: int, dtype: pl.DataType) -> None:
+    """While the price stands still, the start of the streak average never fades."""
+    import talib
+
+    cents = [10_000, 10_001, 10_000] + [10_001] * 99
+    frame = pl.DataFrame({"close": pl.Series([None] * missing + cents, dtype=dtype)})
+    expected = talib.CRSI(np.array(cents, dtype=np.float64))
+    actual = frame.select(ti.crsi("close")).to_series().fill_null(math.nan).to_numpy()
+    np.testing.assert_allclose(actual[missing:], expected, rtol=0, atol=OSCILLATOR_FLOOR)
+
+
+@pytest.mark.parametrize("lengths", [(2, 3, 4), (5, 9, 3)])
+def test_connors_rsi_equals_talib_for_short_rank_periods(lengths: tuple[int, int, int]) -> None:
+    import talib
+
+    frame = candles(200)
+    actual = frame.select(ti.crsi("close", *lengths)).to_series()
+    np.testing.assert_allclose(actual, talib.CRSI(frame["close"].to_numpy(), *lengths), rtol=0, atol=OSCILLATOR_FLOOR)
+
+
+@pytest.mark.parametrize("case", ["ordinary", "spike", "high prices on a tiny grid"])
+@pytest.mark.parametrize("length", [2, 10, 60])
+def test_center_of_gravity_equals_talib(case: str, length: int) -> None:
+    import talib
+
+    frame = CASES[case]()
+    prices = frame["close"].cast(pl.Float64).to_numpy().astype(np.float64)
+    native = frame.select(ti.cg("close", length)).to_series().to_numpy()
+    np.testing.assert_allclose(native, talib.CG(prices, length), rtol=4e-15, atol=0)
+
+
+HLC = ("high", "low", "close")
+CANDLES = (*HLC, "volume")
+
+
+def _columns(frame: pl.DataFrame, names: tuple[str, ...]) -> tuple[np.ndarray, ...]:
+    return tuple(frame[name].cast(pl.Float64).fill_null(math.nan).to_numpy().astype(np.float64) for name in names)
+
+
+def _klinger(frame: pl.DataFrame, periods: tuple[int, int, int]) -> np.ndarray:
+    """Call TA-Lib's KVO on each stretch of complete candles."""
+    import talib
+
+    arrays = np.stack(_columns(frame, CANDLES))
+    expected = np.full((len(frame), 2), np.nan)
+    complete = np.concatenate(([False], np.isfinite(arrays).all(axis=0), [False]))
+    for start, stop in np.flatnonzero(complete[1:] != complete[:-1]).reshape(-1, 2):
+        expected[start:stop] = np.column_stack(talib.KVO(*arrays[:, start:stop], *periods))
+    return expected
+
+
+@pytest.mark.parametrize("periods", [(34, 55, 13), (5, 9, 20)])
+@pytest.mark.parametrize("case", ["ordinary", "always flat", "bars without volume", "missing start"])
+def test_klinger_oscillator_is_the_one_of_talib(case: str, periods: tuple[int, int, int]) -> None:
+    frame = CASES[case]()
+    expected = _klinger(frame, periods)
+    assert np.isfinite(expected[80:]).all()
+    for choice in ({}, {"mamode": None}):
+        np.testing.assert_array_equal(frame.select(ti.kvo(*CANDLES, *periods, **choice)).to_numpy(), expected)
+
+
+@pytest.mark.parametrize("missing", [None, math.nan])
+@pytest.mark.parametrize("column", CANDLES)
+def test_klinger_oscillator_starts_again_after_an_incomplete_candle(column: str, missing: float | None) -> None:
+    # The candles between the second and the third gap are too few for a value.
+    gaps = [70, 200, 215]
+    frame = candles(seed=9).with_row_index("row")
+    frame = frame.with_columns(
+        pl.when(pl.col("row").is_in(gaps)).then(pl.lit(missing)).otherwise(pl.col(column)).alias(column)
+    )
+    expression = ti.kvo(*CANDLES)
+    actual = frame.select(expression).to_numpy()
+    np.testing.assert_array_equal(actual, _klinger(frame, (34, 55, 13)))
+    assert np.isnan(actual[gaps]).all()
+    assert np.isnan(actual[201:215]).all()
+    np.testing.assert_array_equal(actual[216:], frame[216:].select(expression).to_numpy())
+    assert np.isfinite(actual[-1]).all()
+
+
+@pytest.mark.parametrize("periods", [(1, 55, 13), (34, 1, 13), (34, 55, 1)])
+def test_control_klinger_periods_without_a_c_route_keep_our_formula(periods: tuple[int, int, int]) -> None:
+    frame = candles(300)
+    default, explicit = (frame.select(ti.kvo(*CANDLES, *periods, **choice)) for choice in ({}, {"mamode": "ema"}))
+    assert_frame_equal(default, explicit)
+    assert np.isfinite(default.to_numpy()[-1]).all()
+
+
+def _relative_volatility(prices: np.ndarray, length: int) -> np.ndarray:
+    import talib
+
+    return talib.RVI(prices, timeperiod=length, stddevperiod=10)
+
+
+@pytest.mark.parametrize("length", [1, 14, 30])
+@pytest.mark.parametrize("case", ["ordinary", "always flat", "missing start"])
+def test_relative_volatility_is_the_one_of_talib(case: str, length: int) -> None:
+    frame = CASES[case]()
+    high, low, close = (_relative_volatility(prices, length) for prices in _columns(frame, HLC))
+    assert np.isfinite(close[60:]).all()
+    expected = {"": close, "refined": 0.5 * (high + low), "thirds": (high + low + close) / 3}
+    for mode, values in expected.items():
+        for choice in ({}, {"mamode": None}):
+            setting = {mode: True, **choice} if mode else choice
+            actual = frame.select(ti.rvi("close", "high", "low", length=length, scalar=1.0, **setting)).to_series()
+            np.testing.assert_allclose(actual, values / 100, rtol=1e-15)
+            actual = frame.select(ti.rvi("close", "high", "low", length=length, **setting)).to_series()
+            np.testing.assert_array_equal(actual, values)
+
+
+@pytest.mark.parametrize("missing", [None, math.nan])
+def test_relative_volatility_starts_again_after_a_missing_price(missing: float | None) -> None:
+    """TA-Lib alone would repeat its last value on the missing candle and the next one."""
+    # The candles between the second and the third gap are too few for a value.
+    gaps = [70, 200, 215]
+    frame = candles(300).with_row_index("row")
+    frame = frame.with_columns(
+        pl.when(pl.col("row").is_in(gaps)).then(pl.lit(missing)).otherwise("close").alias("close")
+    )
+    prices = _columns(frame, ("close",))[0]
+    expected = np.full(len(frame), np.nan)
+    for start, stop in ((0, 70), (71, 200), (201, 215), (216, 300)):
+        expected[start:stop] = _relative_volatility(prices[start:stop], 14)
+    assert np.isfinite(expected[-1])
+    np.testing.assert_array_equal(frame.select(ti.rvi("close")).to_series().to_numpy(), expected)
+    # The line fit of TA-Lib adds up its window anew every 32 times length rows.
+    fitted = frame.select(ti.inertia("close", length=2)).to_series().to_numpy()
+    assert np.isfinite(fitted[[69, -1]]).all()
+    assert np.isnan(fitted[gaps]).all()
+    later = frame[216:].select(ti.inertia("close", length=2)).to_series().to_numpy()
+    returned = np.isfinite(fitted[216:])
+    np.testing.assert_allclose(fitted[216:][returned], later[returned], rtol=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["", "refined", "thirds"])
+def test_inertia_fits_its_line_to_the_volatility_index_of_talib(mode: str) -> None:
+    frame = candles(300)
+    setting = {mode: True} if mode else {}
+    index = frame.select(ti.rvi("close", "high", "low", length=9, **setting).alias("index"))
+    expected = index.select(ti.linreg("index", length=20)).to_series()
+    first = 9 + 9 - 1 + 19
+    assert np.isnan(expected[first - 1])
+    assert np.isfinite(expected[first])
+    for choice in ({}, {"mamode": None}):
+        actual = frame.select(ti.inertia("close", "high", "low", rvi_length=9, **setting, **choice)).to_series()
+        assert_series_equal(actual, expected, check_names=False, check_exact=True)
+
+
+def test_control_volatility_settings_without_a_c_route_keep_our_formula() -> None:
+    frame = candles(300)
+    default, explicit = (frame.select(ti.rvi("close", drift=2, **choice)) for choice in ({}, {"mamode": "ema"}))
+    assert_frame_equal(default, explicit)
+    assert np.isfinite(default.to_numpy()[-1]).all()
+    for length in (0, -3):
+        assert np.isnan(frame.select(ti.rvi("close", length=length)).to_numpy()).all()
+    assert np.isnan(frame.select(ti.rvi("close", length=1, mamode="ema")).to_numpy()).all()
+
+
+@pytest.mark.parametrize(
+    "indicator",
+    [
+        partial(ti.kvo, *CANDLES),
+        partial(ti.rvi, "close"),
+        partial(ti.rvi, "close", "high", "low", refined=True),
+        partial(ti.inertia, "close"),
+    ],
+    ids=["kvo", "rvi", "rvi refined", "inertia"],
+)
+def test_the_default_formula_follows_the_route(
+    indicator: Callable[..., object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frame = candles(300)
+    accelerated = frame.select(indicator())
+    native = frame.select(indicator(talib=False))
+    assert_frame_equal(native, frame.select(indicator(mamode="ema", talib=False)))
+    # The formulas differ, not only their rounding.
+    assert np.abs(accelerated.to_numpy()[-100:] - native.to_numpy()[-100:]).max() > 0.1
+    monkeypatch.setitem(Imports, "talib", False)
+    assert_frame_equal(frame.select(indicator()), native)
+
+
 @dataclass(frozen=True)
 class NativeOnly:
     """One row on which the first output of a direct TA-Lib call is not the native value."""
@@ -626,7 +970,6 @@ class NativeOnly:
     floor: float = 1e-10
 
 
-HLC = ("high", "low", "close")
 HLV = ("high", "low", "volume")
 # The absolute floors follow the unit: price levels 1e-15, differences and ratios
 # 1e-12, percentages and oscillators 1e-10, scaled volume results 1e-9 or 1e-18.
@@ -653,7 +996,7 @@ NATIVE_ONLY = {
     "ui zero peak": NativeOnly(ti.ui("close", 4), "ULCER_ROLL", ("close",), (4,), "always zero", 6),
     "vhf flat": NativeOnly(ti.vhf("close"), "VHF", ("close",), (28,), "always flat", 28, 1e-12),
     "wad first row": NativeOnly(ti.wad(*HLC), "WAD", HLC, (), "ordinary", 0, 1e-12),
-    "cg weights": NativeOnly(ti.cg("close"), "CG", ("close",), (10,), "ordinary", 60, 1e-12),
+    "cg zero prices": NativeOnly(ti.cg("close"), "CG", ("close",), (10,), "always zero", 9, 1e-12),
     "cksp sma": NativeOnly(ti.cksp(*HLC), "CKSP", HLC, (10, 3.0, 20), "ordinary", 60, 1e-12),
     "cksp rma after a gap": NativeOnly(
         ti.cksp(*HLC, tvmode=True), "CKSP", HLC, (10, 1.0, 9), "missing middle", 130, 1e-12
@@ -661,7 +1004,7 @@ NATIVE_ONLY = {
     "dpo centered": NativeOnly(ti.dpo("close"), "DPO", ("close",), (20,), "ordinary", 60, 1e-12),
     "dpo drift": NativeOnly(ti.dpo("close", centered=False), "DPO", ("close",), (20,), "spike", 1500, 1e-12),
     "emv zero volume": NativeOnly(ti.emv(*HLV), "EMV", HLV, (1, 10000.0), "bars without volume", 110, 1e-9),
-    "ssf": NativeOnly(ti.ssf("close"), "SSF", ("close",), (20,), "ordinary", 60, 1e-15),
+    "ssf start": NativeOnly(ti.ssf("close"), "SSF", ("close",), (20,), "ordinary", 25, 1e-15),
 }
 
 

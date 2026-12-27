@@ -10,7 +10,7 @@ from numba import njit
 from polars_ti._typing import IntoExpr, PlExpr
 from polars_ti.utils import v_pos_int
 from polars_ti.utils._price import legacy_float_array
-from polars_ti.utils._rolling import rolling_linear, scaled_window_linear
+from polars_ti.utils._rolling import _rolling_linear, scaled_window_linear
 from polars_ti.utils._validate import v_expr
 
 
@@ -18,14 +18,15 @@ from polars_ti.utils._validate import v_expr
 def nb_cg(close: np.ndarray, length: int) -> np.ndarray:
     """Compute center of gravity from compensated linear weighted sums.
 
-    Weights increase from 1 for the oldest value to length for the newest;
-    reversing that orientation changes the oscillator rather than its rounding.
+    The newest value has weight 1 and the oldest has weight length. The weighted
+    sum is added up with these weights, because deriving it from the reversed one
+    loses the last digits when the terms nearly cancel.
     """
-    total, weighted, _ = rolling_linear(close, length)
+    total, weighted, _ = _rolling_linear(close, length, False, False)
     result = np.full(len(close), np.nan)
     for i in range(length - 1, len(close)):
         if not np.isfinite(total[i]) or not np.isfinite(weighted[i]):
-            normalized_total, normalized_weighted, scale = scaled_window_linear(close, i - length + 1, i + 1)
+            normalized_total, normalized_weighted, scale = scaled_window_linear(close, i - length + 1, i + 1, False)
             if abs(normalized_total) > 1e-10 / scale:
                 result[i] = -normalized_weighted / normalized_total
         elif abs(total[i]) > 1e-10:
@@ -43,7 +44,11 @@ def cg(
     The Center of Gravity Indicator by John Ehlers attempts to identify
     turning points while exhibiting zero lag and smoothing.
 
-    Formula: CG = -sum(close * weight) / sum(close)
+    Formula: CG = -sum(close * weight) / sum(close), where the weight counts the
+    candles back from the newest one: 1 for the newest, length for the oldest.
+
+    Sources:
+        John F. Ehlers, "The CG Oscillator"
 
     Args:
         close: Column name or pl.Expr for 'close' prices

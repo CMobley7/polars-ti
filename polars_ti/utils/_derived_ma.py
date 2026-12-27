@@ -82,11 +82,12 @@ def _integer_ema_seed(
 ) -> _IntegerEMASeed | None:
     start = _first_observed(values)
     available = len(values) - start
-    if not available or (accelerated and available < length + unstable):
+    # TA-Lib's first-price mode still publishes nothing before a complete window.
+    if available < (length + unstable if accelerated else length):
         return None
 
     publish = start + length - 1 + unstable if accelerated else start
-    if available >= length and not first_price:
+    if not first_price:
         seed = values[start : start + length]
         if all(value is not None for value in seed):
             seed_count = length

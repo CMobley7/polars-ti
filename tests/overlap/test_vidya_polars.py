@@ -236,24 +236,29 @@ def test_vidya_seed_uses_native_effective_lag(drift, rows, expected):
 
 
 @pytest.mark.parametrize("lag", [np.float16(1), Decimal(1), True, _Drift.UNIT], ids=["half", "decimal", "bool", "enum"])
-def test_vidya_effective_unit_keeps_cmo_dispatch(lag, monkeypatch):
+def test_vidya_effective_unit_keeps_its_backend(lag, monkeypatch):
     """Unit-like inputs still reach the real binding when it is requested and available."""
     calls = []
     if Imports["talib"]:
         import talib
 
-        native_cmo = talib.CMO
+        c_vidya = talib.VIDYA
 
-        def cmo(prices, timeperiod):
-            calls.append(timeperiod)
-            return native_cmo(prices, timeperiod)
+        def recorded(prices, timeperiod, cmoperiod):
+            calls.append((timeperiod, cmoperiod))
+            return c_vidya(prices, timeperiod=timeperiod, cmoperiod=cmoperiod)
 
-        monkeypatch.setattr(talib, "CMO", cmo)
+        monkeypatch.setattr(talib, "VIDYA", recorded)
 
     frame = pl.DataFrame({"close": [10.0, 11.0, 13.0, 16.0]})
-    result = frame.select(ti.vidya("close", length=2, drift=lag, talib=True))
-    np.testing.assert_allclose(result.to_series().to_numpy(), _UNIT)
-    assert calls == ([2] if Imports["talib"] else [])
+    native = frame.select(ti.vidya("close", length=2, drift=lag, talib=False)).to_series()
+    np.testing.assert_allclose(native.to_numpy(), _UNIT)
+    assert calls == []
+    result = frame.select(ti.vidya("close", length=2, drift=lag, talib=True)).to_series()
+    # TA-Lib starts from the first price and follows each rise with weight 2/3.
+    expected = [np.nan, np.nan, 110 / 9, 398 / 27] if Imports["talib"] else _UNIT
+    np.testing.assert_allclose(result.to_numpy(), expected)
+    assert calls == ([(2, 2)] if Imports["talib"] else [])
 
 
 def test_vidya_expr_lag_keeps_requested_backend_phase():

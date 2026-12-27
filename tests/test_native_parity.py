@@ -52,6 +52,11 @@ NATIVE_DIVERGENCE = {
     "CKSPs_10_3_20",
     "CRSI_3_2_100",
     "DMP_14",
+    # Ehlers' listing: angles in degrees, a difference in the discriminator and
+    # the previous period where none can be calculated. OLD's native kernel had
+    # none of the three. NEW native follows the listing and approaches talib.MAMA
+    # (test_native_mama_follows_the_published_listing). TA-Lib mode is unchanged.
+    "FAMA_0.5_0.05",
     "HT_atr_high_14_2_2",
     "HT_atr_low_14_2_2",
     "HT_direction_14_2_2",  # string column; graded by test_halftrend_direction_parity
@@ -60,6 +65,7 @@ NATIVE_DIVERGENCE = {
     "KCUe_20_2",
     "KVO_34_55_13",
     "KVOs_34_55_13",
+    "MAMA_0.5_0.05",
     "NATR_14",  # classic b914429: native mamode default rma (Wilder); OLD golden baked in the buggy ema default
     "OTT_5_2.4",
     "OTTd_5_2.4",
@@ -102,7 +108,7 @@ NATIVE_DIVERGENCE = {
     "TRIXs_18_9",
     "TRIXs_30_9",
     # VIDYA_14 is registered "intentional" in parity_exceptions (classic 1474768
-    # SMA-seed; no TA-Lib equiv), so it is excluded from native grading there.
+    # SMA-seed), so it is excluded from native grading there.
 }
 
 

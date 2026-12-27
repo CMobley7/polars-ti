@@ -6,6 +6,7 @@ from numbers import Integral
 import numpy as np
 import polars as pl
 import polars.selectors as cs
+from numba import njit
 from numpy.typing import NDArray
 
 from polars_ti.utils._polars import POLARS_21
@@ -15,6 +16,9 @@ _SUPPORTED_INTEGERS = cs.integer() - _EXCLUDED_INTEGERS
 _WIDE_INTEGERS = (pl.Int64, pl.UInt64)
 _NAN = float("nan")
 _C_DEFAULT_PERIOD = -(2**31)
+# Our window averages are exact to about 4e-16, and the smallest real distance
+# between a price and its average measured so far is 4e-10.
+_PRICE_TOLERANCE = 1e-12
 
 
 def integral_prices(*prices: pl.Expr) -> pl.Expr:
@@ -156,6 +160,24 @@ def legacy_float_array(values: pl.Series) -> NDArray[np.float64]:
         # Newer Polars also rejects that representation for 128-bit input.
         values = values.cast(pl.Float64)
     return values.to_numpy().astype(np.float64)
+
+
+def price_tolerance(*prices: pl.Series) -> float:
+    """Return the relative difference up to which two prices count as equal.
+
+    Float32 stores prices less precisely than the calculation, so its precision decides there.
+    """
+    precisions = (float(np.finfo(np.float32).eps) for price in prices if price.dtype == pl.Float32)
+    return max((_PRICE_TOLERANCE, *precisions))
+
+
+@njit(cache=True)
+def equal_prices(left: float, right: float, tolerance: float) -> bool:
+    """Decide whether two prices differ by no more than rounding.
+
+    The smaller magnitude sets the scale, so an infinite price equals no finite one.
+    """
+    return abs(left - right) <= tolerance * min(abs(left), abs(right))
 
 
 def as_c_prices(
